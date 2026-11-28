@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 37),
+    "version": (0, 9, 38),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4382,6 +4382,15 @@ if bpy is not None:
             pack_shapes=s.pack_shapes,
             density_tolerance=s.density_tolerance / 100.0)
 
+    def _texture_size_changed(s, context, key):
+        """Width / Height changed: arrows double / halve, and a checker in use follows the size."""
+        if _double_or_halve(s, key):
+            return               # the value was corrected: its own update does the rest
+        try:
+            checker_follow_size(context)
+        except Exception as exc:
+            print("Pixel Perfect UV: checker update failed:", exc)
+
     def _double_or_halve(s, key):
         """Texture size arrows: one step up from the last value doubles it, one step down halves
         it; any other value (typed) is kept as it is."""
@@ -4396,6 +4405,8 @@ if bpy is not None:
         setattr(s, key + "_prev", val)
         if val != new:
             setattr(s, key, val)     # runs this again with new == val: kept as is
+            return True
+        return False
 
     class PixelUVSettings(bpy.types.PropertyGroup):
         tex_source: EnumProperty(
@@ -4405,10 +4416,10 @@ if bpy is not None:
             default='AUTO')
         tex_width: IntProperty(name="Width", default=64, min=1, max=16384,
                                description="Texture width in pixels. The arrows halve / double it",
-                               update=lambda self, ctx: _double_or_halve(self, "tex_width"))
+                               update=lambda self, ctx: _texture_size_changed(self, ctx, "tex_width"))
         tex_height: IntProperty(name="Height", default=64, min=1, max=16384,
                                 description="Texture height in pixels. The arrows halve / double it",
-                                update=lambda self, ctx: _double_or_halve(self, "tex_height"))
+                                update=lambda self, ctx: _texture_size_changed(self, ctx, "tex_height"))
         tex_width_prev: IntProperty(default=64, options={'HIDDEN'})
         tex_height_prev: IntProperty(default=64, options={'HIDDEN'})
         density_mode: EnumProperty(
@@ -5408,6 +5419,25 @@ if bpy is not None:
     def checker_on(obj):
         return SAVED_MATS in obj.keys()
 
+    def remove_unused_checkers(keep=None):
+        """Deletes TD grid images nothing uses any more (older sizes), keeping `keep`."""
+        for img in list(bpy.data.images):
+            if img.name.startswith("TD_GRID_") and img is not keep and img.users == 0:
+                bpy.data.images.remove(img)
+
+    def checker_follow_size(context):
+        """While the checker material exists, it shows the checker at the current texture size;
+        the previous size's image is deleted."""
+        mat = bpy.data.materials.get(CHECKER_MAT)
+        if mat is None:
+            return
+        W, H, _ = texture_size(context, context.scene.pixel_uv)
+        img = checker_image(int(W), int(H))
+        checker_material(img)
+        remove_unused_checkers(keep=img)
+        for area in getattr(context.screen, "areas", ()) or ():
+            area.tag_redraw()
+
     class UV_OT_pixel_checker(bpy.types.Operator):
         bl_idname = "uv.pixel_checker"
         bl_label = "Checker Material"
@@ -5428,7 +5458,9 @@ if bpy is not None:
             turn_on = not all(checker_on(o) for o in objs)
             if turn_on:
                 W, H, _ = texture_size(context, s)
-                mat = checker_material(checker_image(int(W), int(H)))
+                img = checker_image(int(W), int(H))
+                mat = checker_material(img)
+                remove_unused_checkers(keep=img)
                 for o in objs:
                     if checker_on(o):
                         continue
@@ -5464,6 +5496,11 @@ if bpy is not None:
                                 if m is not None and hasattr(m, "use_fake_user") and i < len(fakes):
                                     m.use_fake_user = fakes[i]
                     del o[SAVED_MATS]
+                # nothing left using the checker: no TD_GRID data left behind
+                mat = bpy.data.materials.get(CHECKER_MAT)
+                if mat is not None and mat.users == 0:
+                    bpy.data.materials.remove(mat)
+                remove_unused_checkers()
                 self.report({'INFO'}, "Own materials back on %d object(s)" % len(objs))
             for o in objs:
                 o.data.update()
