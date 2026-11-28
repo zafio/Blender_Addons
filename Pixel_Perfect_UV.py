@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 35),
+    "version": (0, 9, 36),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4337,14 +4337,35 @@ if bpy is not None:
             pack_shapes=s.pack_shapes,
             density_tolerance=s.density_tolerance / 100.0)
 
+    def _double_or_halve(s, key):
+        """Texture size arrows: one step up from the last value doubles it, one step down halves
+        it; any other value (typed) is kept as it is."""
+        new = getattr(s, key)
+        old = getattr(s, key + "_prev")
+        if new == old + 1:
+            val = min(16384, old * 2)
+        elif new == old - 1 and old > 1:
+            val = max(1, old // 2)
+        else:
+            val = max(1, new)
+        setattr(s, key + "_prev", val)
+        if val != new:
+            setattr(s, key, val)     # runs this again with new == val: kept as is
+
     class PixelUVSettings(bpy.types.PropertyGroup):
         tex_source: EnumProperty(
             name="Texture Size", items=[
                 ('AUTO', "From Image", "Image shown in the UV Editor, or the material's image texture"),
                 ('CUSTOM', "Custom", "Use the width / height below")],
             default='AUTO')
-        tex_width: IntProperty(name="Width", default=64, min=1, max=16384)
-        tex_height: IntProperty(name="Height", default=64, min=1, max=16384)
+        tex_width: IntProperty(name="Width", default=64, min=1, max=16384,
+                               description="Texture width in pixels. The arrows halve / double it",
+                               update=lambda self, ctx: _double_or_halve(self, "tex_width"))
+        tex_height: IntProperty(name="Height", default=64, min=1, max=16384,
+                                description="Texture height in pixels. The arrows halve / double it",
+                                update=lambda self, ctx: _double_or_halve(self, "tex_height"))
+        tex_width_prev: IntProperty(default=64, options={'HIDDEN'})
+        tex_height_prev: IntProperty(default=64, options={'HIDDEN'})
         density_mode: EnumProperty(
             name="Density", items=[
                 ('FIT', "Fit Texture", "Highest density at which every island fits the texture"),
