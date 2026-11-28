@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 29),
+    "version": (0, 9, 30),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5595,6 +5595,7 @@ if bpy is not None:
         s = context.scene.pixel_uv
         W, H, img = texture_size(context, s)
 
+        # -- Auto Unwrap: one click; its own options only ---------------------------------
         box = section(layout, s, "ui_auto", "Auto Unwrap", 'MOD_UVPROJECT')
         col = section.last.column()   # the main button stays visible when collapsed
         col.scale_y = 1.4
@@ -5605,36 +5606,12 @@ if bpy is not None:
             if s.seam_method != 'MINE':
                 box.operator("uv.pixel_auto_seams", icon='MOD_EDGESPLIT')
                 box.prop(s, "keep_seams")
-            box.prop(s, "unwrap_preset")
-            if s.unwrap_preset:
-                # absolute px/unit next to each multiplier: base x multiplier (Fixed: the typed value;
-                # otherwise the body density of the last Pixel Perfect run)
-                base = s.density if s.density_mode == 'FIXED' else s.last_density
-                def lab(name, v):
-                    # the field already shows the multiplier ("Head (195 px/u): 2.400")
-                    return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
-                if base > 0:
-                    src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
-                    box.label(text="Body %.1f px/unit (%s)" % (base, src))
-                col = box.column(align=True)
-                col.prop(s, "preset_head", text=lab("Head", s.preset_head))
-                col.prop(s, "preset_hands", text=lab("Hands", s.preset_hands))
-                col.prop(s, "preset_legs", text=lab("Legs", s.preset_legs))
-                col.prop(s, "preset_props", text=lab("Props", s.preset_props))
-                box.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
-                row = box.row(align=True)
-                row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
-                row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
-                box.prop(s, "show_parts", icon='SHADING_SOLID')
-                if s.show_parts:
-                    flow = box.grid_flow(columns=3, align=True)
-                    for p, name in (("head", "Head"), ("hands", "Hands"), ("body", "Body"),
-                                    ("legs", "Legs"), ("props", "Props")):
-                        flow.label(text=name, icon=PART_ICONS[p])
+            box.prop(s, "unwrap_preset", text="Apply Parts Density (Texel Density)")
             obj = context.edit_object
-            if obj is not None:
+            if obj is not None and s.seam_method != 'MINE':
                 box.prop(obj, "pixuv_seam_type", text=obj.name[:18])
 
+        # -- Texture: its size sets what a pixel is ----------------------------------------
         box = section(layout, s, "ui_texture", "Texture", 'IMAGE_DATA')
         if box:
             box.prop(s, "tex_source", text="")
@@ -5647,8 +5624,11 @@ if bpy is not None:
             row.operator("uv.pixel_resize_texture", icon='FULLSCREEN_ENTER')
             row.operator("uv.pixel_restore_texture", text="", icon='LOOP_BACK')
 
-        box = section(layout, s, "ui_density", "Density", 'MOD_UVPROJECT')
+        # -- Texel Density: everything about px/unit, in the order it's used ---------------
+        box = section(layout, s, "ui_density", "Texel Density", 'MOD_UVPROJECT')
         if box:
+            # 1. base density (the body, x1.0)
+            box.label(text="Base (body x1.0)")
             box.prop(s, "density_mode", text="")
             row = box.row(align=True)
             sub = row.row(align=True)
@@ -5657,8 +5637,37 @@ if bpy is not None:
             row.operator("uv.pixel_density_from_selection", text="", icon='EYEDROPPER')
             box.prop(s, "show_td")
 
-        box = section(layout, s, "ui_island", "Island Density", 'FACESEL')
-        if box:
+            # 2. character parts: multipliers on the base
+            box.separator()
+            box.label(text="Character Parts")
+            base = s.density if s.density_mode == 'FIXED' else s.last_density
+            def lab(name, v):
+                # the field already shows the multiplier ("Head (195 px/u): 2.400")
+                return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
+            if base > 0:
+                src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
+                box.label(text="Body %.1f px/unit (%s)" % (base, src))
+            col = box.column(align=True)
+            col.prop(s, "preset_head", text=lab("Head", s.preset_head))
+            col.prop(s, "preset_hands", text=lab("Hands", s.preset_hands))
+            col.prop(s, "preset_legs", text=lab("Legs", s.preset_legs))
+            col.prop(s, "preset_props", text=lab("Props", s.preset_props))
+            row = box.row(align=True)
+            row.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
+            row.operator("uv.pixel_character_density", text="Apply", icon='ARMATURE_DATA')
+            row = box.row(align=True)
+            row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
+            row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
+            box.prop(s, "show_parts", icon='SHADING_SOLID')
+            if s.show_parts:
+                flow = box.grid_flow(columns=3, align=True)
+                for p, name in (("head", "Head"), ("hands", "Hands"), ("body", "Body"),
+                                ("legs", "Legs"), ("props", "Props")):
+                    flow.label(text=name, icon=PART_ICONS[p])
+
+            # 3. single islands: their own multiplier or fixed px/unit
+            box.separator()
+            box.label(text="Selected Islands")
             box.prop(s, "island_mode", text="")
             row = box.row(align=True)
             row.prop(s, "island_value")
@@ -5666,11 +5675,19 @@ if bpy is not None:
             row.operator("uv.pixel_island_density", text="Set")
             row.operator("uv.pixel_island_density", text="Clear").clear = True
             row.operator("uv.pixel_select_custom_density", text="", icon='RESTRICT_SELECT_OFF')
-            box.operator("uv.pixel_character_density", icon='ARMATURE_DATA')
             cur = active_face_density(context)
             if cur:
                 box.label(text="Active face: " + cur)
 
+            # 4. keeping it when snapping / packing
+            box.separator()
+            row = box.row(align=True)
+            row.prop(s, "keep_density")
+            sub = row.row(align=True)
+            sub.enabled = s.keep_density
+            sub.prop(s, "density_tolerance", text="")
+
+        # -- Shape -------------------------------------------------------------------------
         box = section(layout, s, "ui_shape", "Shape", 'MESH_GRID')
         if box:
             box.prop(s, "straighten")
@@ -5680,12 +5697,8 @@ if bpy is not None:
             box.prop(s, "align")
             box.prop(s, "orient")
             box.row().prop(s, "snap_mode", expand=True)
-            row = box.row(align=True)
-            row.prop(s, "keep_density")
-            sub = row.row(align=True)
-            sub.enabled = s.keep_density
-            sub.prop(s, "density_tolerance", text="")
 
+        # -- Packing -----------------------------------------------------------------------
         box = section(layout, s, "ui_packing", "Packing", 'PACKAGE')
         if box:
             box.prop(s, "pack")
