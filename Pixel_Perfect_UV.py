@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 36),
+    "version": (0, 9, 37),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -1424,6 +1424,49 @@ def orient_exact(isl, lay, up, front):
     return [(x * cs - y * sn, x * sn + y * cs) for x, y in lay]
 
 
+def orient_limb(isl, lay, up, front=(0.0, -1.0, 0.0), steps=True, min_ratio=2.5, min_deg=60.0):
+    """Limbs held out to the side (T-pose arms): stood up along their length, the end away from
+    the body pointing down - "up points up" would lay them on their side. Only for long islands
+    lying wholly on one side of the centre line whose length points sideways (over min_deg from
+    vertical); everything else keeps up-is-up. steps: 90 degree steps (straight grids).
+    None when it doesn't apply."""
+    pts = isl.p3
+    n = len(pts)
+    if n < 4:
+        return None
+    side = _normalize(_cross3(front, up))
+    if _dot3(side, side) < 0.5:
+        return None
+    sx = [_dot3(p, side) for p in pts]
+    size = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3)) or 1.0
+    if min(sx) < 0.02 * size < max(sx) or min(sx) < -0.02 * size and max(sx) > -0.02 * size:
+        return None              # crosses the centre line: not a limb held out
+    c = tuple(sum(p[k] for p in pts) / n for k in range(3))
+    cov = [[sum((p[r] - c[r]) * (p[q] - c[q]) for p in pts) for q in range(3)] for r in range(3)]
+    ax = (0.6, 0.3, 0.7)
+    for _ in range(40):
+        ax = _normalize(tuple(sum(cov[r][q] * ax[q] for q in range(3)) for r in range(3)))
+    l1 = sum(sum(cov[r][q] * ax[q] for q in range(3)) * ax[r] for r in range(3))
+    l2 = (cov[0][0] + cov[1][1] + cov[2][2] - l1) / 2.0
+    if l1 < min_ratio * max(l2, EPS):
+        return None              # not long enough to have a direction of its own
+    if abs(_dot3(ax, up)) > math.cos(math.radians(min_deg)):
+        return None              # more upright than sideways: up-is-up works
+    if abs(_dot3(ax, side)) < 0.5:
+        return None              # long towards front / back, not out to the side
+    out = 1.0 if _dot3(c, side) > 0 else -1.0
+    if _dot3(ax, side) * out < 0:
+        ax = _mul(ax, -1.0)      # pointing away from the body
+    got = dir_in_uv(isl, lay, ax)
+    if not got or math.hypot(got[0], got[1]) < 1e-12:
+        return None
+    rot = -math.pi / 2 - math.atan2(got[1], got[0])      # outward end -> down
+    if steps:
+        rot = round(rot / (math.pi / 2)) * (math.pi / 2)
+    cs, sn = math.cos(rot), math.sin(rot)
+    return [(x * cs - y * sn, x * sn + y * cs) for x, y in lay]
+
+
 def orient_layout(isl, lay, up, front):
     """Turns the layout by a multiple of 90 degrees so the model's up points up (+V); islands
     lying flat (top of the head, soles) use the front direction instead."""
@@ -1604,19 +1647,21 @@ def build_layouts(islands, opt):
             d = distortion(isl, lay)
             if d <= opt.max_distortion:
                 if orient:
-                    lay = orient_layout(isl, lay, opt.up, opt.front)
+                    lay = orient_limb(isl, lay, opt.up, opt.front) or orient_layout(isl, lay, opt.up, opt.front)
                 isl.units, isl.kind, isl.mask, isl.distortion = lay, "straight", [True] * len(lay), d
                 continue
         lay = align_layout(isl, rotate=opt.align and not isl.keep_rot)
         if lay is not None:
             if orient and (opt.align or isl.keep_rot):
-                turned = None
-                if not isl.keep_rot:
+                # limbs held out sideways stand along their length (straightened grids in 90
+                # degree steps, other islands exactly)
+                turned = orient_limb(isl, lay, opt.up, opt.front, steps=isl.keep_rot or is_grid(isl, lay))
+                if turned is None and not isl.keep_rot:
                     turned = orient_centre_line(isl, lay, opt.up)
                     if turned is None and not is_grid(isl, lay):
                         turned = orient_exact(isl, lay, opt.up, opt.front)
                 lay = turned if turned is not None else orient_layout(isl, lay, opt.up, opt.front)
-                if isl.keep_rot and _tilt(isl, lay, opt.up) > 20.0:
+                if isl.keep_rot and turned is None and _tilt(isl, lay, opt.up) > 20.0:
                     # a straightened island still standing crooked: upright wins
                     lay = orient_exact(isl, lay, opt.up, opt.front) or lay
             if getattr(opt, "straighten_lines", False) and opt.straighten:
