@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 28),
+    "version": (0, 9, 29),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4389,6 +4389,10 @@ if bpy is not None:
             name="Last Base Density", default=0.0, options={'HIDDEN'},
             description="Body px/unit of the last Pixel Perfect run (shown next to the multipliers)")
         last_size: StringProperty(default="", options={'HIDDEN'})
+        show_parts: BoolProperty(
+            name="Show Parts", default=False,
+            description="Colour the faces by body part in the 3D Viewport and the UV Editor "
+                        "(head red, hands yellow, body blue, legs green, props violet)")
         show_td: BoolProperty(
             name="Show Texel Density", default=True,
             description="Show the texel density of the selected UVs in the UV Editor, live (it follows "
@@ -5025,7 +5029,8 @@ if bpy is not None:
                                   "props %(props)d" % counts)
             return {'FINISHED'}
 
-    def classify_parts(context, head_from=0.78, legs_to=0.45, hands_from=0.6, uniform=True):
+    def classify_parts(context, head_from=0.78, legs_to=0.45, hands_from=0.6, uniform=True,
+                       create_layers=True):
         """Body part of every face of the edited objects: [(object, bmesh, [(face, world centre)],
         [part name])]. By height and distance from the body's mirror plane, one part per seam
         island (the same front and back) when uniform; parts set by hand (Assign Part) win."""
@@ -5034,7 +5039,8 @@ if bpy is not None:
         data, zs = [], []
         for o in objs:
             bm = edit_bm(o.data)
-            face_layers(bm)  # before taking face references
+            if create_layers:
+                face_layers(bm)  # before taking face references (not from a draw callback)
             mw = o.matrix_world
             cents = []
             for f in bm.faces:
@@ -5103,6 +5109,113 @@ if bpy is not None:
             if p is None or q is None or abs(p[0] - q[0]) > tol or abs(p[1] - q[1]) > tol:
                 return True
         return False
+
+
+    PART_COLORS = {"head": (0.95, 0.27, 0.27), "hands": (0.95, 0.85, 0.2), "body": (0.27, 0.52, 0.97),
+                   "legs": (0.32, 0.85, 0.36), "props": (0.72, 0.38, 0.92)}
+    PART_ICONS = {"head": 'SEQUENCE_COLOR_01', "hands": 'SEQUENCE_COLOR_03', "body": 'SEQUENCE_COLOR_05',
+                  "legs": 'SEQUENCE_COLOR_04', "props": 'SEQUENCE_COLOR_06'}
+    _PARTS_CACHE = {"sig": None, "view": {}, "uv": {}}
+    _PARTS_HANDLES = []
+
+    def _parts_signature(context):
+        """Cheap fingerprint of what the part colours depend on: geometry, seams, parts set by
+        hand, UVs and selection. Recomputed only when it changes."""
+        sig = []
+        sync = context.tool_settings.use_uv_select_sync if context.tool_settings else True
+        for o in edit_objects(context):
+            bm = edit_bm(o.data)
+            pl = bm.faces.layers.int.get(PART_ATTR)
+            uvl = bm.loops.layers.uv.active
+            zs = 0.0
+            for v in bm.verts:
+                zs += v.co[0] * 0.37 + v.co[1] * 0.61 + v.co[2]
+            ps = sum((i + 1) * f[pl] for i, f in enumerate(bm.faces)) if pl is not None else 0
+            sel = sum(i for i, f in enumerate(bm.faces) if f.select)
+            seams = sum(1 for e in bm.edges if e.seam)
+            us = 0.0
+            if uvl is not None:
+                for f in bm.faces:
+                    for l in f.loops:
+                        u = l[uvl].uv
+                        us += u.x * 0.7 + u.y
+            try:
+                mws = tuple(round(x, 5) for row in o.matrix_world for x in row)
+            except TypeError:
+                mws = ()
+            sig.append((o.name, len(bm.faces), len(bm.verts), round(zs, 5), ps, sel, seams, round(us, 5), mws))
+        return (tuple(sig), sync)
+
+    def _parts_geometry(context):
+        """{part: (3D triangle points, UV triangle points)}, cached by _parts_signature."""
+        sig = _parts_signature(context)
+        if sig == _PARTS_CACHE["sig"]:
+            return _PARTS_CACHE
+        view = defaultdict(list)
+        uvs = defaultdict(list)
+        sync = sig[1]
+        for o, bm, cents, parts in classify_parts(context, create_layers=False):
+            mw = o.matrix_world
+            uvl = bm.loops.layers.uv.active
+            wp = {v: tuple(mw @ v.co) for v in bm.verts}
+            pts = list(wp.values())
+            if pts:
+                lo = [min(p[k] for p in pts) for k in range(3)]
+                hi = [max(p[k] for p in pts) for k in range(3)]
+                eps = 0.002 * max(hi[k] - lo[k] for k in range(3))
+            else:
+                eps = 0.0
+            for (f, _), part in zip(cents, parts):
+                if f.hide:
+                    continue
+                ls = f.loops
+                p = [wp[l.vert] for l in ls]
+                # lifted off the surface along the face normal: no z-fighting with the mesh
+                nrm = (0.0, 0.0, 0.0)
+                for k in range(1, len(p) - 1):
+                    nrm = _add(nrm, _cross3(_sub(p[k], p[0]), _sub(p[k + 1], p[0])))
+                nrm = _mul(_normalize(nrm), eps)
+                p = [_add(q, nrm) for q in p]
+                for k in range(1, len(ls) - 1):
+                    view[part].extend((p[0], p[k], p[k + 1]))
+                if uvl is not None and (sync or f.select):  # the UV Editor shows only these
+                    q = [(l[uvl].uv.x, l[uvl].uv.y) for l in ls]
+                    for k in range(1, len(ls) - 1):
+                        uvs[part].extend((q[0], q[k], q[k + 1]))
+        _PARTS_CACHE.update(sig=sig, view=dict(view), uv=dict(uvs))
+        return _PARTS_CACHE
+
+    def _draw_parts(kind):
+        """Faces coloured by body part (Show Parts): kind 'view' (3D Viewport) or 'uv' (UV Editor)."""
+        try:
+            context = bpy.context
+            s = getattr(context.scene, "pixel_uv", None)
+            if s is None or not s.show_parts or context.mode != 'EDIT_MESH':
+                return
+            import gpu
+            from gpu_extras.batch import batch_for_shader
+            geo = _parts_geometry(context)[kind]
+            if not geo:
+                return
+            shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+            gpu.state.blend_set('ALPHA')
+            if kind == 'view':
+                gpu.state.depth_test_set('LESS_EQUAL')
+                gpu.state.face_culling_set('BACK')
+            for part, tri in geo.items():
+                if kind == 'uv':
+                    tri = [(u, v, 0.0) for u, v in tri]
+                batch = batch_for_shader(shader, 'TRIS', {"pos": tri})
+                shader.bind()
+                r, g, b = PART_COLORS[part]
+                shader.uniform_float("color", (r, g, b, 0.45 if kind == 'view' else 0.35))
+                batch.draw(shader)
+            gpu.state.blend_set('NONE')
+            if kind == 'view':
+                gpu.state.depth_test_set('NONE')
+                gpu.state.face_culling_set('NONE')
+        except Exception:
+            pass                 # never break the editors' drawing
 
     PART_ITEMS = [('HEAD', "Head", ""), ('HANDS', "Hands", ""), ('BODY', "Body / Arms", ""),
                   ('LEGS', "Legs / Feet", ""), ('PROPS', "Props", ""),
@@ -5512,6 +5625,12 @@ if bpy is not None:
                 row = box.row(align=True)
                 row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
                 row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
+                box.prop(s, "show_parts", icon='SHADING_SOLID')
+                if s.show_parts:
+                    flow = box.grid_flow(columns=3, align=True)
+                    for p, name in (("head", "Head"), ("hands", "Hands"), ("body", "Body"),
+                                    ("legs", "Legs"), ("props", "Props")):
+                        flow.label(text=name, icon=PART_ICONS[p])
             obj = context.edit_object
             if obj is not None:
                 box.prop(obj, "pixuv_seam_type", text=obj.name[:18])
@@ -5667,6 +5786,11 @@ if bpy is not None:
             description="How Auto Seams cuts this object")
         bpy.types.IMAGE_MT_uvs.append(menu_func)
         bpy.types.VIEW3D_MT_uv_map.append(menu_func)
+        if not _PARTS_HANDLES and hasattr(bpy.types, "SpaceView3D"):
+            _PARTS_HANDLES.append((bpy.types.SpaceView3D, bpy.types.SpaceView3D.draw_handler_add(
+                _draw_parts, ('view',), 'WINDOW', 'POST_VIEW')))
+            _PARTS_HANDLES.append((bpy.types.SpaceImageEditor, bpy.types.SpaceImageEditor.draw_handler_add(
+                _draw_parts, ('uv',), 'WINDOW', 'POST_VIEW')))
         if _TD_HANDLE[0] is None and hasattr(bpy.types, "SpaceImageEditor"):
             _TD_HANDLE[0] = bpy.types.SpaceImageEditor.draw_handler_add(
                 _draw_texel_density, (), 'WINDOW', 'POST_PIXEL')
@@ -5677,6 +5801,10 @@ if bpy is not None:
         if _TD_HANDLE[0] is not None:
             bpy.types.SpaceImageEditor.draw_handler_remove(_TD_HANDLE[0], 'WINDOW')
             _TD_HANDLE[0] = None
+        for space, h in _PARTS_HANDLES:
+            space.draw_handler_remove(h, 'WINDOW')
+        _PARTS_HANDLES.clear()
+        _PARTS_CACHE["sig"] = None
         for lst, fn in _handlers():
             if fn in lst:
                 lst.remove(fn)
