@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 30),
+    "version": (0, 9, 31),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5644,14 +5644,17 @@ if bpy is not None:
             def lab(name, v):
                 # the field already shows the multiplier ("Head (195 px/u): 2.400")
                 return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
+            # each part with its Show Parts colour on the left
             if base > 0:
                 src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
-                box.label(text="Body %.1f px/unit (%s)" % (base, src))
+                box.label(text="Body x1.0: %.1f px/unit (%s)" % (base, src), icon=PART_ICONS["body"])
+            else:
+                box.label(text="Body x1.0", icon=PART_ICONS["body"])
             col = box.column(align=True)
-            col.prop(s, "preset_head", text=lab("Head", s.preset_head))
-            col.prop(s, "preset_hands", text=lab("Hands", s.preset_hands))
-            col.prop(s, "preset_legs", text=lab("Legs", s.preset_legs))
-            col.prop(s, "preset_props", text=lab("Props", s.preset_props))
+            for p, name in (("head", "Head"), ("hands", "Hands"), ("legs", "Legs"), ("props", "Props")):
+                row = col.row(align=True)
+                row.label(text="", icon=PART_ICONS[p])
+                row.prop(s, "preset_" + p, text=lab(name, getattr(s, "preset_" + p)))
             row = box.row(align=True)
             row.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
             row.operator("uv.pixel_character_density", text="Apply", icon='ARMATURE_DATA')
@@ -5659,11 +5662,6 @@ if bpy is not None:
             row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
             row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
             box.prop(s, "show_parts", icon='SHADING_SOLID')
-            if s.show_parts:
-                flow = box.grid_flow(columns=3, align=True)
-                for p, name in (("head", "Head"), ("hands", "Hands"), ("body", "Body"),
-                                ("legs", "Legs"), ("props", "Props")):
-                    flow.label(text=name, icon=PART_ICONS[p])
 
             # 3. single islands: their own multiplier or fixed px/unit
             box.separator()
