@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 31),
+    "version": (0, 9, 32),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5115,13 +5115,20 @@ if bpy is not None:
                    "legs": (0.32, 0.85, 0.36), "props": (0.72, 0.38, 0.92)}
     PART_ICONS = {"head": 'SEQUENCE_COLOR_01', "hands": 'SEQUENCE_COLOR_03', "body": 'SEQUENCE_COLOR_05',
                   "legs": 'SEQUENCE_COLOR_04', "props": 'SEQUENCE_COLOR_06'}
-    _PARTS_CACHE = {"sig": None, "view": {}, "uv": {}}
+    _PARTS_CACHE = {"dirty": True, "csig": None, "usig": None, "faces": {}, "view": {}, "uv": {}}
     _PARTS_HANDLES = []
 
-    def _parts_signature(context):
-        """Cheap fingerprint of what the part colours depend on: geometry, seams, parts set by
-        hand, UVs and selection. Recomputed only when it changes."""
-        sig = []
+    @bpy.app.handlers.persistent
+    def _parts_dirty(scene, depsgraph=None):
+        """Something changed in the scene: the next redraw checks whether the colours need
+        rebuilding (redraws without changes - orbit, zoom - check nothing)."""
+        _PARTS_CACHE["dirty"] = True
+
+    def _parts_signatures(context):
+        """(class signature, uv signature): what the parts depend on (geometry, seams, parts set
+        by hand, transforms - not the selection) and what the UV Editor display depends on
+        (UVs and, with sync off, which faces are selected)."""
+        csig, usig = [], []
         sync = context.tool_settings.use_uv_select_sync if context.tool_settings else True
         for o in edit_objects(context):
             bm = edit_bm(o.data)
@@ -5131,59 +5138,79 @@ if bpy is not None:
             for v in bm.verts:
                 zs += v.co[0] * 0.37 + v.co[1] * 0.61 + v.co[2]
             ps = sum((i + 1) * f[pl] for i, f in enumerate(bm.faces)) if pl is not None else 0
-            sel = sum(i for i, f in enumerate(bm.faces) if f.select)
             seams = sum(1 for e in bm.edges if e.seam)
+            try:
+                mws = tuple(round(x, 5) for row in o.matrix_world for x in row)
+            except TypeError:
+                mws = ()
             us = 0.0
             if uvl is not None:
                 for f in bm.faces:
                     for l in f.loops:
                         u = l[uvl].uv
                         us += u.x * 0.7 + u.y
-            try:
-                mws = tuple(round(x, 5) for row in o.matrix_world for x in row)
-            except TypeError:
-                mws = ()
-            sig.append((o.name, len(bm.faces), len(bm.verts), round(zs, 5), ps, sel, seams, round(us, 5), mws))
-        return (tuple(sig), sync)
+            sel = 0 if sync else sum(i for i, f in enumerate(bm.faces) if f.select)
+            csig.append((o.name, len(bm.faces), len(bm.verts), round(zs, 5), ps, seams, mws))
+            usig.append((o.name, round(us, 5), sel))
+        return tuple(csig), (tuple(usig), sync)
 
     def _parts_geometry(context):
-        """{part: (3D triangle points, UV triangle points)}, cached by _parts_signature."""
-        sig = _parts_signature(context)
-        if sig == _PARTS_CACHE["sig"]:
-            return _PARTS_CACHE
-        view = defaultdict(list)
-        uvs = defaultdict(list)
-        sync = sig[1]
-        for o, bm, cents, parts in classify_parts(context, create_layers=False):
-            mw = o.matrix_world
-            uvl = bm.loops.layers.uv.active
-            wp = {v: tuple(mw @ v.co) for v in bm.verts}
-            pts = list(wp.values())
-            if pts:
-                lo = [min(p[k] for p in pts) for k in range(3)]
-                hi = [max(p[k] for p in pts) for k in range(3)]
-                eps = 0.002 * max(hi[k] - lo[k] for k in range(3))
-            else:
-                eps = 0.0
-            for (f, _), part in zip(cents, parts):
-                if f.hide:
-                    continue
-                ls = f.loops
-                p = [wp[l.vert] for l in ls]
-                # lifted off the surface along the face normal: no z-fighting with the mesh
-                nrm = (0.0, 0.0, 0.0)
-                for k in range(1, len(p) - 1):
-                    nrm = _add(nrm, _cross3(_sub(p[k], p[0]), _sub(p[k + 1], p[0])))
-                nrm = _mul(_normalize(nrm), eps)
-                p = [_add(q, nrm) for q in p]
-                for k in range(1, len(ls) - 1):
-                    view[part].extend((p[0], p[k], p[k + 1]))
-                if uvl is not None and (sync or f.select):  # the UV Editor shows only these
-                    q = [(l[uvl].uv.x, l[uvl].uv.y) for l in ls]
+        """{part: 3D triangle points} and {part: UV triangle points}, rebuilt only when needed:
+        the (slow) classification when the geometry / seams / parts change, the (quick) UV
+        triangles when the UVs or the selection change."""
+        cache = _PARTS_CACHE
+        if not cache["dirty"] and cache["csig"] is not None:
+            return cache
+        csig, usig = _parts_signatures(context)
+        if csig != cache["csig"]:
+            view = defaultdict(list)
+            faces = {}
+            for o, bm, cents, parts in classify_parts(context, create_layers=False):
+                mw = o.matrix_world
+                wp = {v: tuple(mw @ v.co) for v in bm.verts}
+                pts = list(wp.values())
+                if pts:
+                    lo = [min(p[k] for p in pts) for k in range(3)]
+                    hi = [max(p[k] for p in pts) for k in range(3)]
+                    eps = 0.002 * max(hi[k] - lo[k] for k in range(3))
+                else:
+                    eps = 0.0
+                per = {}
+                for (f, _), part in zip(cents, parts):
+                    per[f.index] = part
+                    if f.hide:
+                        continue
+                    ls = f.loops
+                    p = [wp[l.vert] for l in ls]
+                    # lifted off the surface along the face normal: no z-fighting with the mesh
+                    nrm = (0.0, 0.0, 0.0)
+                    for k in range(1, len(p) - 1):
+                        nrm = _add(nrm, _cross3(_sub(p[k], p[0]), _sub(p[k + 1], p[0])))
+                    nrm = _mul(_normalize(nrm), eps)
+                    p = [_add(q, nrm) for q in p]
                     for k in range(1, len(ls) - 1):
+                        view[part].extend((p[0], p[k], p[k + 1]))
+                faces[o.name] = per
+            cache.update(csig=csig, faces=faces, view=dict(view), usig=None)
+        if usig != cache["usig"]:
+            uvs = defaultdict(list)
+            sync = usig[1]
+            for o in edit_objects(context):
+                bm = edit_bm(o.data)
+                uvl = bm.loops.layers.uv.active
+                per = cache["faces"].get(o.name, {})
+                if uvl is None:
+                    continue
+                for f in bm.faces:
+                    part = per.get(f.index)
+                    if part is None or f.hide or not (sync or f.select):   # what the UV Editor shows
+                        continue
+                    q = [(l[uvl].uv.x, l[uvl].uv.y) for l in f.loops]
+                    for k in range(1, len(q) - 1):
                         uvs[part].extend((q[0], q[k], q[k + 1]))
-        _PARTS_CACHE.update(sig=sig, view=dict(view), uv=dict(uvs))
-        return _PARTS_CACHE
+            cache.update(usig=usig, uv=dict(uvs))
+        cache["dirty"] = False
+        return cache
 
     def _draw_parts(kind):
         """Faces coloured by body part (Show Parts): kind 'view' (3D Viewport) or 'uv' (UV Editor)."""
@@ -5194,18 +5221,26 @@ if bpy is not None:
                 return
             import gpu
             from gpu_extras.batch import batch_for_shader
-            geo = _parts_geometry(context)[kind]
+            cache = _parts_geometry(context)
+            geo = cache[kind]
             if not geo:
                 return
             shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+            # GPU batches kept until the triangles change (not rebuilt every frame)
+            key = "batches_" + kind
+            if cache.get(key, (None,))[0] is not geo:
+                batches = {}
+                for part, tri in geo.items():
+                    if kind == 'uv':
+                        tri = [(u, v, 0.0) for u, v in tri]
+                    batches[part] = batch_for_shader(shader, 'TRIS', {"pos": tri})
+                cache[key] = (geo, batches)
+            batches = cache[key][1]
             gpu.state.blend_set('ALPHA')
             if kind == 'view':
                 gpu.state.depth_test_set('LESS_EQUAL')
                 gpu.state.face_culling_set('BACK')
-            for part, tri in geo.items():
-                if kind == 'uv':
-                    tri = [(u, v, 0.0) for u, v in tri]
-                batch = batch_for_shader(shader, 'TRIS', {"pos": tri})
+            for part, batch in batches.items():
                 shader.bind()
                 r, g, b = PART_COLORS[part]
                 shader.uniform_float("color", (r, g, b, 0.45 if kind == 'view' else 0.35))
@@ -5250,6 +5285,7 @@ if bpy is not None:
                     n += on
                 bm.select_flush_mode()
                 bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+            _PARTS_CACHE["dirty"] = True
             self.report({'INFO'}, "%d faces: %s" % (n, self.part.lower()))
             return {'FINISHED'}
 
@@ -5298,6 +5334,7 @@ if bpy is not None:
                             f[sl] = mult[part]
                         got[part] += 1
                 bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+            _PARTS_CACHE["dirty"] = True
             self.report({'INFO'}, "%d faces now %s (Pixel Perfect / Pack uses it)" % (
                 n, ", ".join("%s x%.2f: %d" % (p, mult[p], k) for p, k in sorted(got.items()))))
             return {'FINISHED'}
@@ -5797,6 +5834,8 @@ if bpy is not None:
             description="How Auto Seams cuts this object")
         bpy.types.IMAGE_MT_uvs.append(menu_func)
         bpy.types.VIEW3D_MT_uv_map.append(menu_func)
+        if _parts_dirty not in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.append(_parts_dirty)
         if not _PARTS_HANDLES and hasattr(bpy.types, "SpaceView3D"):
             _PARTS_HANDLES.append((bpy.types.SpaceView3D, bpy.types.SpaceView3D.draw_handler_add(
                 _draw_parts, ('view',), 'WINDOW', 'POST_VIEW')))
@@ -5815,7 +5854,9 @@ if bpy is not None:
         for space, h in _PARTS_HANDLES:
             space.draw_handler_remove(h, 'WINDOW')
         _PARTS_HANDLES.clear()
-        _PARTS_CACHE["sig"] = None
+        if _parts_dirty in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.remove(_parts_dirty)
+        _PARTS_CACHE.update(dirty=True, csig=None, usig=None)
         for lst, fn in _handlers():
             if fn in lst:
                 lst.remove(fn)
