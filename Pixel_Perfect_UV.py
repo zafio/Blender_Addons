@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 33),
+    "version": (0, 9, 34),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5287,6 +5287,11 @@ if bpy is not None:
         part: EnumProperty(name="Part", items=PART_ITEMS[:5])
 
         @classmethod
+        def description(cls, context, properties):
+            return ("Select the faces that count as %s for the texel density (automatic parts plus "
+                    "the ones set by hand)" % dict((k, n) for k, n, _ in PART_ITEMS)[properties.part])
+
+        @classmethod
         def poll(cls, context):
             return context.mode == 'EDIT_MESH'
 
@@ -5318,6 +5323,13 @@ if bpy is not None:
         bl_options = {'REGISTER', 'UNDO'}
 
         part: EnumProperty(name="Part", items=PART_ITEMS)
+
+        @classmethod
+        def description(cls, context, properties):
+            if properties.part == 'AUTO':
+                return "Give the selected faces their automatic part again (by height / distance)"
+            return ("Assign the selected faces to %s (its multiplier applies right away)"
+                    % dict((k, n) for k, n, _ in PART_ITEMS)[properties.part])
 
         @classmethod
         def poll(cls, context):
@@ -5722,24 +5734,28 @@ if bpy is not None:
                 def lab(name, v):
                     # the field already shows the multiplier ("Head (195 px/u): 2.400")
                     return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
-                # each part with its Show Parts colour on the left
-                if base > 0:
-                    src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
-                    box.label(text="Body x1.0: %.1f px/unit (%s)" % (base, src), icon=part_icon("body"))
-                else:
-                    box.label(text="Body x1.0", icon=part_icon("body"))
+                box.prop(s, "show_parts", icon='SHADING_SOLID')
+                # each part: [colour = select its faces] [+ = assign the selected faces] [multiplier]
                 col = box.column(align=True)
-                for p, name in (("head", "Head"), ("hands", "Hands"), ("legs", "Legs"), ("props", "Props")):
+                for p, name in (("body", "Body"), ("head", "Head"), ("hands", "Hands"), ("legs", "Legs"),
+                                ("props", "Props")):
                     row = col.row(align=True)
-                    row.label(text="", icon=part_icon(p))
-                    row.prop(s, "preset_" + p, text=lab(name, getattr(s, "preset_" + p)))
+                    row.operator("uv.pixel_select_part", text="", icon=part_icon(p)).part = p.upper()
+                    row.operator("uv.pixel_assign_part", text="", icon='ADD').part = p.upper()
+                    if p == "body":
+                        if base > 0:
+                            src = "Fixed" if s.density_mode == 'FIXED' else (
+                                "last run" + (", " + s.last_size if s.last_size else ""))
+                            row.label(text=" Body x1.0: %.1f px/unit (%s)" % (base, src))
+                        else:
+                            row.label(text=" Body x1.0")
+                    else:
+                        row.prop(s, "preset_" + p, text=lab(name, getattr(s, "preset_" + p)))
+                row = box.row(align=True)
+                row.operator("uv.pixel_assign_part", text="Selected Back to Automatic", icon='LOOP_BACK').part = 'AUTO'
                 row = box.row(align=True)
                 row.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
                 row.operator("uv.pixel_character_density", text="Apply", icon='ARMATURE_DATA')
-                row = box.row(align=True)
-                row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
-                row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
-                box.prop(s, "show_parts", icon='SHADING_SOLID')
 
                 # 3. single islands: their own multiplier or fixed px/unit
                 box.separator()

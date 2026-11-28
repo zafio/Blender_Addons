@@ -69,7 +69,7 @@ Lays UV islands out on the texture's pixel grid for low poly / pixel art charact
 - The multipliers show their absolute px/unit (Fixed: the typed density; otherwise the last Pixel Perfect run's)
 - Get from Mesh: reads the Head / Hands / Legs / Props multipliers from a character you unwrapped by hand (each part's px/unit divided by the body's)
 - Show Parts: colours the faces by body part in the 3D Viewport and the UV Editor (head red, hands yellow, body blue, legs green, props violet); the same colour sits left of each part in the panel
-- Select Part / Assign Part: see which faces count as head, hands, body, legs or props, and set them by hand (Automatic undoes it); an island still takes the multiplier covering most of its area
+- Character Parts rows: the colour swatch selects that part's faces, the + next to it assigns the selected faces to it (multiplier applied right away); Selected Back to Automatic undoes it. An island still takes the multiplier covering most of its area
 - Packing fills the texture from the top left corner; islands stay upright (straightened islands whose grid runs across the body are turned upright too)
 - Single Pixel Fill: maps the selected faces onto one free pixel; with Preserve Texture it keeps their average colour
 - Island Density: give the selected faces' islands their own fixed px/unit or a multiplier (e.g. x2 for the face). Stored on the mesh, so it's kept every time you re-run
