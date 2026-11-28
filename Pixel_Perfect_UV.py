@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 34),
+    "version": (0, 9, 35),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -1519,6 +1519,33 @@ def straighten_lines(isl, lay, max_distortion, min_ratio=2.0, cos_lim=0.85, rota
     if d1 > max(max_distortion, d0 + 0.02):
         return None
     return new
+
+
+# Light squares of the TD grid checker: share of each grey level 100..139 (measured on the
+# TD_GRID_128 texture: per-pixel noise, darker values rarer)
+CHECKER_LIGHT_HIST = (77, 91, 22, 46, 25, 75, 85, 36, 98, 46, 104, 65, 100, 81, 145, 75, 171, 97, 208, 94,
+                      208, 136, 206, 149, 364, 112, 289, 128, 295, 146, 398, 248, 421, 388, 199, 335, 171,
+                      361, 971, 926)
+
+
+def make_checker(W, H, seed=7):
+    """TD grid checker as an H x W x 4 float array (row 0 = bottom, like Blender's pixels):
+    1-pixel squares, dark (44-46, 41, 41) / light grey 100..139 with per-pixel noise. The same
+    size always gives the same image."""
+    import numpy as np
+    rng = np.random.default_rng(seed + 1000 * W + H)
+    hist = np.array(CHECKER_LIGHT_HIST, dtype=float)
+    light = 100 + rng.choice(len(hist), size=(H, W), p=hist / hist.sum())
+    dark_r = 44 + rng.integers(0, 3, size=(H, W))
+    yy, xx = np.mgrid[0:H, 0:W]
+    is_light = ((xx + yy) % 2) == 1
+    out = np.empty((H, W, 4), dtype=np.float32)
+    out[..., 0] = np.where(is_light, light, dark_r)
+    out[..., 1] = np.where(is_light, light, 41)
+    out[..., 2] = np.where(is_light, light, 41)
+    out[..., :3] /= 255.0
+    out[..., 3] = 1.0
+    return out
 
 
 def texel_density(tris):
@@ -5273,6 +5300,109 @@ if bpy is not None:
         except Exception:
             pass                 # never break the editors' drawing
 
+
+    CHECKER_MAT = "TD_GRID"
+    SAVED_MATS = "pixuv_saved_mats"    # object property: the materials the checker replaced
+
+    def checker_image(W, H):
+        """The TD grid checker of this size (made once, packed into the .blend)."""
+        name = "TD_GRID_%dx%d" % (W, H)
+        img = bpy.data.images.get(name)
+        if img is None or tuple(img.size) != (W, H):
+            if img is None:
+                img = bpy.data.images.new(name, W, H, alpha=False)
+            else:
+                img.scale(W, H)
+            img.pixels.foreach_set(make_checker(W, H).ravel())
+            img.pack()
+        return img
+
+    def checker_material(img):
+        """The TD_GRID material showing img with Closest filtering (pixels stay sharp)."""
+        mat = bpy.data.materials.get(CHECKER_MAT)
+        if mat is None:
+            mat = bpy.data.materials.new(CHECKER_MAT)
+            mat.use_nodes = True
+        nt = mat.node_tree
+        tex = next((n for n in nt.nodes if n.type == 'TEX_IMAGE'), None)
+        if tex is None:
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.location = (-400, 300)
+        tex.image = img
+        tex.interpolation = 'Closest'
+        bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if bsdf is not None:
+            if not bsdf.inputs["Base Color"].is_linked:
+                nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+            if "Roughness" in bsdf.inputs:
+                bsdf.inputs["Roughness"].default_value = 1.0
+        nt.nodes.active = tex           # Solid shading > Texture shows the active image node
+        return mat
+
+    def checker_on(obj):
+        return SAVED_MATS in obj.keys()
+
+    class UV_OT_pixel_checker(bpy.types.Operator):
+        bl_idname = "uv.pixel_checker"
+        bl_label = "Checker Material"
+        bl_description = ("Switch the edited objects to the TD_GRID checker material (1-pixel squares at "
+                          "the texture size above) and back to their own materials")
+        bl_options = {'REGISTER', 'UNDO'}
+
+        @classmethod
+        def poll(cls, context):
+            return context.mode == 'EDIT_MESH'
+
+        def execute(self, context):
+            import json
+            s = context.scene.pixel_uv
+            objs = [o for o in edit_objects(context) if o.type == 'MESH']
+            if not objs:
+                return {'CANCELLED'}
+            turn_on = not all(checker_on(o) for o in objs)
+            if turn_on:
+                W, H, _ = texture_size(context, s)
+                mat = checker_material(checker_image(int(W), int(H)))
+                for o in objs:
+                    if checker_on(o):
+                        continue
+                    mats = o.data.materials
+                    saved = {"mats": [m.name if m else "" for m in mats], "added": False,
+                             "fake": [bool(getattr(m, "use_fake_user", False)) if m else False for m in mats]}
+                    for m in mats:
+                        if m is not None and hasattr(m, "use_fake_user"):
+                            m.use_fake_user = True   # unused while the checker is on: kept on save
+                    if len(mats) == 0:
+                        mats.append(mat)
+                        saved["added"] = True
+                    else:
+                        for i in range(len(mats)):
+                            mats[i] = mat
+                    o[SAVED_MATS] = json.dumps(saved)
+                self.report({'INFO'}, "Checker %d x %d on %d object(s) (Solid > Texture or Material "
+                                      "Preview to see it)" % (W, H, len(objs)))
+            else:
+                for o in objs:
+                    if not checker_on(o):
+                        continue
+                    saved = json.loads(o[SAVED_MATS])
+                    mats = o.data.materials
+                    if saved.get("added"):
+                        mats.clear()
+                    else:
+                        fakes = saved.get("fake", [])
+                        for i, name in enumerate(saved.get("mats", [])):
+                            if i < len(mats):
+                                m = bpy.data.materials.get(name) if name else None
+                                mats[i] = m
+                                if m is not None and hasattr(m, "use_fake_user") and i < len(fakes):
+                                    m.use_fake_user = fakes[i]
+                    del o[SAVED_MATS]
+                self.report({'INFO'}, "Own materials back on %d object(s)" % len(objs))
+            for o in objs:
+                o.data.update()
+            return {'FINISHED'}
+
     PART_ITEMS = [('HEAD', "Head", ""), ('HANDS', "Hands", ""), ('BODY', "Body / Arms", ""),
                   ('LEGS', "Legs / Feet", ""), ('PROPS', "Props", ""),
                   ('AUTO', "Automatic", "Back to the automatic part (by height / distance)")]
@@ -5710,6 +5840,10 @@ if bpy is not None:
                 row = box.row(align=True)
                 row.operator("uv.pixel_resize_texture", icon='FULLSCREEN_ENTER')
                 row.operator("uv.pixel_restore_texture", text="", icon='LOOP_BACK')
+                on = any(checker_on(o) for o in edit_objects(context))
+                box.operator("uv.pixel_checker", icon='TEXTURE' if not on else 'MATERIAL',
+                             text="Checker %d x %d" % (W, H) if not on else "Own Materials Back",
+                             depress=on)
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
@@ -5871,6 +6005,7 @@ if bpy is not None:
         UV_OT_pixel_select_part,
         UV_OT_pixel_assign_part,
         UV_OT_pixel_preset_from_mesh,
+        UV_OT_pixel_checker,
         UV_OT_pixel_fill,
         UV_OT_pixel_auto_seams,
         UV_OT_pixel_auto_unwrap,
