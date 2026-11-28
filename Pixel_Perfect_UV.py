@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 32),
+    "version": (0, 9, 33),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5113,8 +5113,29 @@ if bpy is not None:
 
     PART_COLORS = {"head": (0.95, 0.27, 0.27), "hands": (0.95, 0.85, 0.2), "body": (0.27, 0.52, 0.97),
                    "legs": (0.32, 0.85, 0.36), "props": (0.72, 0.38, 0.92)}
-    PART_ICONS = {"head": 'SEQUENCE_COLOR_01', "hands": 'SEQUENCE_COLOR_03', "body": 'SEQUENCE_COLOR_05',
-                  "legs": 'SEQUENCE_COLOR_04', "props": 'SEQUENCE_COLOR_06'}
+    _PART_ICON_NUM = {"head": "01", "hands": "03", "body": "05", "legs": "04", "props": "06"}
+
+    _ICON_NAMES = []
+
+    def _icon_names():
+        if not _ICON_NAMES:          # looked up once
+            try:
+                _ICON_NAMES.append(set(
+                    bpy.types.UILayout.bl_rna.functions["label"].parameters["icon"].enum_items.keys()))
+            except Exception:
+                return set()
+        return _ICON_NAMES[0]
+
+    def part_icon(part):
+        """Colour-tag icon of a part (red / yellow / blue / green / violet). The names changed
+        between Blender versions (sequence -> strip), so the first one that exists is used."""
+        names = _icon_names()
+        for prefix in ("COLLECTION_COLOR_", "STRIP_COLOR_", "SEQUENCE_COLOR_"):
+            name = prefix + _PART_ICON_NUM[part]
+            if name in names:
+                return name
+        return 'NONE'
+
     _PARTS_CACHE = {"dirty": True, "csig": None, "usig": None, "faces": {}, "view": {}, "uv": {}}
     _PARTS_HANDLES = []
 
@@ -5629,136 +5650,167 @@ if bpy is not None:
         return box if is_open else None
 
     def draw_panel(layout, context):
+        """The panel; a section that fails to draw shows its error instead of hiding the rest."""
+        try:
+            _draw_panel(layout, context)
+        except Exception as exc:
+            col = layout.column()
+            col.alert = True
+            col.label(text="Pixel UV panel error: %s" % exc, icon='ERROR')
+
+    def _panel_error(layout, exc):
+        col = layout.column()
+        col.alert = True
+        col.label(text="%s: %s" % (type(exc).__name__, exc), icon='ERROR')
+
+    def _draw_panel(layout, context):
         s = context.scene.pixel_uv
         W, H, img = texture_size(context, s)
-
-        # -- Auto Unwrap: one click; its own options only ---------------------------------
-        box = section(layout, s, "ui_auto", "Auto Unwrap", 'MOD_UVPROJECT')
-        col = section.last.column()   # the main button stays visible when collapsed
-        col.scale_y = 1.4
-        col.operator("uv.pixel_auto_unwrap", icon='OUTLINER_OB_ARMATURE')
-        if box:
-            row = box.row(align=True)
-            row.prop(s, "seam_method", expand=True)
-            if s.seam_method != 'MINE':
-                box.operator("uv.pixel_auto_seams", icon='MOD_EDGESPLIT')
-                box.prop(s, "keep_seams")
-            box.prop(s, "unwrap_preset", text="Apply Parts Density (Texel Density)")
-            obj = context.edit_object
-            if obj is not None and s.seam_method != 'MINE':
-                box.prop(obj, "pixuv_seam_type", text=obj.name[:18])
-
-        # -- Texture: its size sets what a pixel is ----------------------------------------
-        box = section(layout, s, "ui_texture", "Texture", 'IMAGE_DATA')
-        if box:
-            box.prop(s, "tex_source", text="")
-            if s.tex_source == 'CUSTOM' or img is None:
+        try:
+            # -- Auto Unwrap: one click; its own options only ---------------------------------
+            box = section(layout, s, "ui_auto", "Auto Unwrap", 'MOD_UVPROJECT')
+            col = section.last.column()   # the main button stays visible when collapsed
+            col.scale_y = 1.4
+            col.operator("uv.pixel_auto_unwrap", icon='OUTLINER_OB_ARMATURE')
+            if box:
                 row = box.row(align=True)
-                row.prop(s, "tex_width")
-                row.prop(s, "tex_height")
-            box.label(text="%s: %d x %d" % (img or "Custom", W, H))
-            row = box.row(align=True)
-            row.operator("uv.pixel_resize_texture", icon='FULLSCREEN_ENTER')
-            row.operator("uv.pixel_restore_texture", text="", icon='LOOP_BACK')
+                row.prop(s, "seam_method", expand=True)
+                if s.seam_method != 'MINE':
+                    box.operator("uv.pixel_auto_seams", icon='MOD_EDGESPLIT')
+                    box.prop(s, "keep_seams")
+                box.prop(s, "unwrap_preset", text="Apply Parts Density (Texel Density)")
+                obj = context.edit_object
+                if obj is not None and s.seam_method != 'MINE':
+                    box.prop(obj, "pixuv_seam_type", text=obj.name[:18])
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
 
-        # -- Texel Density: everything about px/unit, in the order it's used ---------------
-        box = section(layout, s, "ui_density", "Texel Density", 'MOD_UVPROJECT')
-        if box:
-            # 1. base density (the body, x1.0)
-            box.label(text="Base (body x1.0)")
-            box.prop(s, "density_mode", text="")
-            row = box.row(align=True)
-            sub = row.row(align=True)
-            sub.enabled = s.density_mode == 'FIXED'
-            sub.prop(s, "density")
-            row.operator("uv.pixel_density_from_selection", text="", icon='EYEDROPPER')
-            box.prop(s, "show_td")
+        try:
+            # -- Texture: its size sets what a pixel is ----------------------------------------
+            box = section(layout, s, "ui_texture", "Texture", 'IMAGE_DATA')
+            if box:
+                box.prop(s, "tex_source", text="")
+                if s.tex_source == 'CUSTOM' or img is None:
+                    row = box.row(align=True)
+                    row.prop(s, "tex_width")
+                    row.prop(s, "tex_height")
+                box.label(text="%s: %d x %d" % (img or "Custom", W, H))
+                row = box.row(align=True)
+                row.operator("uv.pixel_resize_texture", icon='FULLSCREEN_ENTER')
+                row.operator("uv.pixel_restore_texture", text="", icon='LOOP_BACK')
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
 
-            # 2. character parts: multipliers on the base
-            box.separator()
-            box.label(text="Character Parts")
-            base = s.density if s.density_mode == 'FIXED' else s.last_density
-            def lab(name, v):
-                # the field already shows the multiplier ("Head (195 px/u): 2.400")
-                return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
-            # each part with its Show Parts colour on the left
-            if base > 0:
-                src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
-                box.label(text="Body x1.0: %.1f px/unit (%s)" % (base, src), icon=PART_ICONS["body"])
-            else:
-                box.label(text="Body x1.0", icon=PART_ICONS["body"])
-            col = box.column(align=True)
-            for p, name in (("head", "Head"), ("hands", "Hands"), ("legs", "Legs"), ("props", "Props")):
-                row = col.row(align=True)
-                row.label(text="", icon=PART_ICONS[p])
-                row.prop(s, "preset_" + p, text=lab(name, getattr(s, "preset_" + p)))
-            row = box.row(align=True)
-            row.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
-            row.operator("uv.pixel_character_density", text="Apply", icon='ARMATURE_DATA')
-            row = box.row(align=True)
-            row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
-            row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
-            box.prop(s, "show_parts", icon='SHADING_SOLID')
+        try:
+            # -- Texel Density: everything about px/unit, in the order it's used ---------------
+            box = section(layout, s, "ui_density", "Texel Density", 'MOD_UVPROJECT')
+            if box:
+                # 1. base density (the body, x1.0)
+                box.label(text="Base (body x1.0)")
+                box.prop(s, "density_mode", text="")
+                row = box.row(align=True)
+                sub = row.row(align=True)
+                sub.enabled = s.density_mode == 'FIXED'
+                sub.prop(s, "density")
+                row.operator("uv.pixel_density_from_selection", text="", icon='EYEDROPPER')
+                box.prop(s, "show_td")
 
-            # 3. single islands: their own multiplier or fixed px/unit
-            box.separator()
-            box.label(text="Selected Islands")
-            box.prop(s, "island_mode", text="")
-            row = box.row(align=True)
-            row.prop(s, "island_value")
-            row = box.row(align=True)
-            row.operator("uv.pixel_island_density", text="Set")
-            row.operator("uv.pixel_island_density", text="Clear").clear = True
-            row.operator("uv.pixel_select_custom_density", text="", icon='RESTRICT_SELECT_OFF')
-            cur = active_face_density(context)
-            if cur:
-                box.label(text="Active face: " + cur)
+                # 2. character parts: multipliers on the base
+                box.separator()
+                box.label(text="Character Parts")
+                base = s.density if s.density_mode == 'FIXED' else s.last_density
+                def lab(name, v):
+                    # the field already shows the multiplier ("Head (195 px/u): 2.400")
+                    return "%s (%.0f px/u)" % (name, base * v) if base > 0 else name
+                # each part with its Show Parts colour on the left
+                if base > 0:
+                    src = "Fixed" if s.density_mode == 'FIXED' else ("last run" + (", " + s.last_size if s.last_size else ""))
+                    box.label(text="Body x1.0: %.1f px/unit (%s)" % (base, src), icon=part_icon("body"))
+                else:
+                    box.label(text="Body x1.0", icon=part_icon("body"))
+                col = box.column(align=True)
+                for p, name in (("head", "Head"), ("hands", "Hands"), ("legs", "Legs"), ("props", "Props")):
+                    row = col.row(align=True)
+                    row.label(text="", icon=part_icon(p))
+                    row.prop(s, "preset_" + p, text=lab(name, getattr(s, "preset_" + p)))
+                row = box.row(align=True)
+                row.operator("uv.pixel_preset_from_mesh", icon='EYEDROPPER')
+                row.operator("uv.pixel_character_density", text="Apply", icon='ARMATURE_DATA')
+                row = box.row(align=True)
+                row.operator_menu_enum("uv.pixel_select_part", "part", text="Select Part", icon='RESTRICT_SELECT_OFF')
+                row.operator_menu_enum("uv.pixel_assign_part", "part", text="Assign Part", icon='GROUP_VERTEX')
+                box.prop(s, "show_parts", icon='SHADING_SOLID')
 
-            # 4. keeping it when snapping / packing
-            box.separator()
-            row = box.row(align=True)
-            row.prop(s, "keep_density")
-            sub = row.row(align=True)
-            sub.enabled = s.keep_density
-            sub.prop(s, "density_tolerance", text="")
+                # 3. single islands: their own multiplier or fixed px/unit
+                box.separator()
+                box.label(text="Selected Islands")
+                box.prop(s, "island_mode", text="")
+                row = box.row(align=True)
+                row.prop(s, "island_value")
+                row = box.row(align=True)
+                row.operator("uv.pixel_island_density", text="Set")
+                row.operator("uv.pixel_island_density", text="Clear").clear = True
+                row.operator("uv.pixel_select_custom_density", text="", icon='RESTRICT_SELECT_OFF')
+                cur = active_face_density(context)
+                if cur:
+                    box.label(text="Active face: " + cur)
 
-        # -- Shape -------------------------------------------------------------------------
-        box = section(layout, s, "ui_shape", "Shape", 'MESH_GRID')
-        if box:
-            box.prop(s, "straighten")
-            sub = box.column()
-            sub.enabled = s.straighten
-            sub.prop(s, "max_distortion")
-            box.prop(s, "align")
-            box.prop(s, "orient")
-            box.row().prop(s, "snap_mode", expand=True)
+                # 4. keeping it when snapping / packing
+                box.separator()
+                row = box.row(align=True)
+                row.prop(s, "keep_density")
+                sub = row.row(align=True)
+                sub.enabled = s.keep_density
+                sub.prop(s, "density_tolerance", text="")
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
 
-        # -- Packing -----------------------------------------------------------------------
-        box = section(layout, s, "ui_packing", "Packing", 'PACKAGE')
-        if box:
-            box.prop(s, "pack")
-            sub = box.column()
-            sub.enabled = s.pack
-            sub.prop(s, "padding")
-            sub.prop(s, "pack_shapes")
-            sub.prop(s, "allow_rotate")
-            box.prop(s, "stack_mirrored")
-            box.prop(s, "preserve_texture")
-            if s.preserve_texture:
-                box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
-            if context.space_data and context.space_data.type == 'IMAGE_EDITOR':
-                box.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
+        try:
+            # -- Shape -------------------------------------------------------------------------
+            box = section(layout, s, "ui_shape", "Shape", 'MESH_GRID')
+            if box:
+                box.prop(s, "straighten")
+                sub = box.column()
+                sub.enabled = s.straighten
+                sub.prop(s, "max_distortion")
+                box.prop(s, "align")
+                box.prop(s, "orient")
+                box.row().prop(s, "snap_mode", expand=True)
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
 
-        col = layout.column()
-        col.scale_y = 1.4
-        col.operator("uv.pixel_perfect", icon='UV').step = 'ALL'
-        row = layout.row(align=True)
-        row.operator("uv.pixel_perfect", text="Straighten").step = 'STRAIGHTEN'
-        row.operator("uv.pixel_perfect", text="Snap").step = 'SNAP'
-        row.operator("uv.pixel_perfect", text="Pack").step = 'PACK'
-        row = layout.row(align=True)
-        row.operator("uv.pixel_perfect", text="Stack Mirrored", icon='MOD_MIRROR').step = 'STACK'
-        row.operator("uv.pixel_fill", icon='SNAP_FACE_CENTER')
+        try:
+            # -- Packing -----------------------------------------------------------------------
+            box = section(layout, s, "ui_packing", "Packing", 'PACKAGE')
+            if box:
+                box.prop(s, "pack")
+                sub = box.column()
+                sub.enabled = s.pack
+                sub.prop(s, "padding")
+                sub.prop(s, "pack_shapes")
+                sub.prop(s, "allow_rotate")
+                box.prop(s, "stack_mirrored")
+                box.prop(s, "preserve_texture")
+                if s.preserve_texture:
+                    box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
+                if context.space_data and context.space_data.type == 'IMAGE_EDITOR':
+                    box.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
+
+        try:
+            col = layout.column()
+            col.scale_y = 1.4
+            col.operator("uv.pixel_perfect", icon='UV').step = 'ALL'
+            row = layout.row(align=True)
+            row.operator("uv.pixel_perfect", text="Straighten").step = 'STRAIGHTEN'
+            row.operator("uv.pixel_perfect", text="Snap").step = 'SNAP'
+            row.operator("uv.pixel_perfect", text="Pack").step = 'PACK'
+            row = layout.row(align=True)
+            row.operator("uv.pixel_perfect", text="Stack Mirrored", icon='MOD_MIRROR').step = 'STACK'
+            row.operator("uv.pixel_fill", icon='SNAP_FACE_CENTER')
+        except Exception as exc:     # one broken section doesn't hide the rest
+            _panel_error(layout, exc)
 
     class IMAGE_PT_pixel_perfect_uv(bpy.types.Panel):
         bl_space_type = 'IMAGE_EDITOR'
