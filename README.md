@@ -69,7 +69,8 @@ Lays UV islands out on the texture's pixel grid for low poly / pixel art charact
 - Texel Density holds everything about px/unit in order of use: base density (mode, px/unit, live readout), character parts (multipliers with their px/unit, Get from Mesh, Apply, Select / Assign Part, Show Parts), selected islands (own multiplier / fixed px/unit), and Preserve Texel Density for snapping / packing
 - The multipliers show their absolute px/unit (Fixed: the typed density; otherwise the last Pixel Perfect run's)
 - Get from Mesh: reads the Head / Hands / Legs / Props multipliers from a character you unwrapped by hand (each part's px/unit divided by the body's)
-- Show Parts: colours the faces by body part in the 3D Viewport and the UV Editor (head red, hands yellow, body blue, legs green, props violet); the same colour sits left of each part in the panel
+- Show Parts: colours the faces by body part in the 3D Viewport and the UV Editor (head red, hands yellow, body blue, legs green, props violet, smaller / misc pink); the same colour sits left of each part in the panel
+- Smaller / Misc part (pink, x0.5 by default): for faces that need less detail (insides, soles, hidden or minor pieces); only faces you assign to it with its + button
 - Character Parts rows: the colour swatch selects that part's faces, the + next to it assigns the selected faces to it (multiplier applied right away); Selected Back to Automatic undoes it. An island still takes the multiplier covering most of its area
 - Packing fills the texture from the top left corner; islands stay upright (straightened islands whose grid runs across the body are turned upright too)
 - Single Pixel Fill: maps the selected faces onto one free pixel; with Preserve Texture it keeps their average colour

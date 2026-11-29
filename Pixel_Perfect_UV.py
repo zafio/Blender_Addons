@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 38),
+    "version": (0, 9, 39),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -42,7 +42,7 @@ except ImportError:  # allows the core to be tested outside Blender
 DENSITY_ATTR = "pixuv_density"   # face float: fixed px/unit for the island (0 = use global)
 SCALE_ATTR = "pixuv_scale"       # face float: multiplier on the global density (0/1 = none)
 PART_ATTR = "pixuv_part"         # face int: body part set by hand (0 = automatic, see PART_NAMES)
-PART_NAMES = ("auto", "head", "hands", "body", "legs", "props")
+PART_NAMES = ("auto", "head", "hands", "body", "legs", "props", "misc")
 
 EPS = 1e-6
 PIXEL_UV_TEXTURE_API = None  # set while the add-on is enabled (see TextureSession)
@@ -4510,6 +4510,9 @@ if bpy is not None:
         preset_legs: FloatProperty(name="Legs", default=0.8, min=0.05, soft_max=8)
         preset_props: FloatProperty(name="Props", default=1.5, min=0.05, soft_max=8,
                                     description="Hard-surface objects (sword, sheath, strap...)")
+        preset_misc: FloatProperty(name="Smaller / Misc", default=0.5, min=0.05, soft_max=8,
+                                   description="Faces you assign by hand to get less detail (insides, "
+                                               "soles, hidden or minor pieces)")
         unwrap_preset: BoolProperty(
             name="Character Density Preset", default=True,
             description="Auto Unwrap applies the Character Density Preset (head x2, hands, legs, props)")
@@ -5061,13 +5064,13 @@ if bpy is not None:
 
     # head x2.4: islands that are mostly neck keep the body value, so x2.4 ends up as the x2
     # head / body ratio of the hand-made sample unwraps
-    CHARACTER_PRESET = dict(head=2.4, hands=1.3, body=1.0, legs=0.8, props=1.5,
+    CHARACTER_PRESET = dict(head=2.4, hands=1.3, body=1.0, legs=0.8, props=1.5, misc=0.5,
                             head_from=0.78, legs_to=0.45, hands_from=0.6, uniform_islands=True)
 
     def character_preset(s):
         """The preset values shown in the panel."""
         return dict(CHARACTER_PRESET, head=s.preset_head, hands=s.preset_hands, legs=s.preset_legs,
-                    props=s.preset_props)
+                    props=s.preset_props, misc=s.preset_misc)
 
     class _Stage:
         """Stands in for an operator when Auto Unwrap runs another operator's code directly."""
@@ -5095,6 +5098,8 @@ if bpy is not None:
         legs: FloatProperty(name="Legs / Feet", default=0.8, min=0.05, soft_max=8)
         props: FloatProperty(name="Props", default=1.5, min=0.05, soft_max=8,
                              description="Hard-surface objects (sword, sheath, strap...)")
+        misc: FloatProperty(name="Smaller / Misc", default=0.5, min=0.05, soft_max=8,
+                            description="Faces assigned by hand to get less detail")
         head_from: FloatProperty(name="Head Starts At", default=0.78, min=0, max=1, subtype='FACTOR',
                                  description="Height (fraction of the character) where the head starts")
         legs_to: FloatProperty(name="Legs End At", default=0.45, min=0, max=1, subtype='FACTOR',
@@ -5107,7 +5112,7 @@ if bpy is not None:
 
         def invoke(self, context, event):
             for k, v in character_preset(context.scene.pixel_uv).items():
-                if k in ("head", "hands", "legs", "props"):
+                if k in ("head", "hands", "legs", "props", "misc"):
                     setattr(self, k, v)
             return self.execute(context)
 
@@ -5120,7 +5125,7 @@ if bpy is not None:
                                   self.uniform_islands)
             if not data:
                 return {'CANCELLED'}
-            counts = {"head": 0, "hands": 0, "body": 0, "legs": 0, "props": 0}
+            counts = {"head": 0, "hands": 0, "body": 0, "legs": 0, "props": 0, "misc": 0}
             for o, bm, cents, parts in data:
                 dl, sl = face_layers(bm)
                 for (f, c), part in zip(cents, parts):
@@ -5130,7 +5135,7 @@ if bpy is not None:
                     counts[part] += 1
                 bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
             self.report({'INFO'}, "Faces: head %(head)d, hands %(hands)d, body %(body)d, legs %(legs)d, "
-                                  "props %(props)d" % counts)
+                                  "props %(props)d, smaller / misc %(misc)d" % counts)
             return {'FINISHED'}
 
     def classify_parts(context, head_from=0.78, legs_to=0.45, hands_from=0.6, uniform=True,
@@ -5216,8 +5221,9 @@ if bpy is not None:
 
 
     PART_COLORS = {"head": (0.95, 0.27, 0.27), "hands": (0.95, 0.85, 0.2), "body": (0.27, 0.52, 0.97),
-                   "legs": (0.32, 0.85, 0.36), "props": (0.72, 0.38, 0.92)}
-    _PART_ICON_NUM = {"head": "01", "hands": "03", "body": "05", "legs": "04", "props": "06"}
+                   "legs": (0.32, 0.85, 0.36), "props": (0.72, 0.38, 0.92),
+                   "misc": (0.98, 0.45, 0.72)}
+    _PART_ICON_NUM = {"head": "01", "hands": "03", "body": "05", "legs": "04", "props": "06", "misc": "07"}
 
     _ICON_NAMES = []
 
@@ -5507,7 +5513,7 @@ if bpy is not None:
             return {'FINISHED'}
 
     PART_ITEMS = [('HEAD', "Head", ""), ('HANDS', "Hands", ""), ('BODY', "Body / Arms", ""),
-                  ('LEGS', "Legs / Feet", ""), ('PROPS', "Props", ""),
+                  ('LEGS', "Legs / Feet", ""), ('PROPS', "Props", ""), ('MISC', "Smaller / Misc", ""),
                   ('AUTO', "Automatic", "Back to the automatic part (by height / distance)")]
 
     class UV_OT_pixel_select_part(bpy.types.Operator):
@@ -5517,7 +5523,7 @@ if bpy is not None:
                           "Preset (automatic parts plus the ones set by hand)")
         bl_options = {'REGISTER', 'UNDO'}
 
-        part: EnumProperty(name="Part", items=PART_ITEMS[:5])
+        part: EnumProperty(name="Part", items=PART_ITEMS[:-1])     # all but Automatic
 
         @classmethod
         def description(cls, context, properties):
@@ -5588,8 +5594,7 @@ if bpy is not None:
             # the new part's multiplier right away (the old part's one would stay until the
             # Density Preset ran again)
             s = context.scene.pixel_uv
-            mult = dict(CHARACTER_PRESET, head=s.preset_head, hands=s.preset_hands,
-                        legs=s.preset_legs, props=s.preset_props)
+            mult = character_preset(s)
             got = defaultdict(int)
             for o, bm, cents, parts in classify_parts(context):
                 dl, sl = face_layers(bm)
@@ -5637,7 +5642,7 @@ if bpy is not None:
                 self.report({'WARNING'}, "No unwrapped body faces to compare with")
                 return {'CANCELLED'}
             got = []
-            for p in ("head", "hands", "legs", "props"):
+            for p in ("head", "hands", "legs", "props", "misc"):
                 if p in dens:
                     v = round(dens[p] / dens["body"], 2)
                     setattr(s, "preset_" + p, v)
@@ -5975,7 +5980,7 @@ if bpy is not None:
                 # each part: [colour = select its faces] [+ = assign the selected faces] [multiplier]
                 col = box.column(align=True)
                 for p, name in (("body", "Body"), ("head", "Head"), ("hands", "Hands"), ("legs", "Legs"),
-                                ("props", "Props")):
+                                ("props", "Props"), ("misc", "Smaller / Misc")):
                     row = col.row(align=True)
                     row.operator("uv.pixel_select_part", text="", icon=part_icon(p)).part = p.upper()
                     row.operator("uv.pixel_assign_part", text="", icon='ADD').part = p.upper()
