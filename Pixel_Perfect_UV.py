@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 39),
+    "version": (0, 9, 40),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -1070,7 +1070,7 @@ def _rot_mask(m):
     return m.T[:, ::-1].copy()
 
 
-def pack_shapes(masks, W, H, pad, allow_rotate=False):
+def pack_shapes(masks, W, H, pad, allow_rotate=False, obstacles=None):
     """Packs island pixel masks (largest first) at the lowest, then leftmost, free spot. Every
     position is tested at once with an FFT correlation against the placed islands grown by
     `pad`, so islands keep `pad` pixels between them and to the border. Returns a list of
@@ -1086,6 +1086,15 @@ def pack_shapes(masks, W, H, pad, allow_rotate=False):
         occ[:, :b] = 1.0
         occ[:, -b:] = 1.0
     OH, OW = occ.shape
+    if obstacles:
+        # pixels already taken (islands that stay where they are), grown by `pad`
+        ob = np.zeros((H, W), dtype=bool)
+        for i, j in obstacles:
+            if 0 <= i < W and 0 <= j < H:
+                ob[j, i] = True
+        g = _dilate(ob, pad) if pad else ob
+        gy = gx = 0
+        occ[gy:gy + g.shape[0], gx:gx + g.shape[1]][:OH, :OW] += g[:OH, :OW]
     order = sorted(range(len(masks)), key=lambda k: -int(masks[k].sum()))
     out = [None] * len(masks)
     for k in order:
@@ -1755,6 +1764,11 @@ def _try_pack(islands, base, W, H, opt, shapes=None):
         # bottom left, so the islands end up in the top left corner, free space below / right
         locs.append([(px, hc - py) for px, py in loc])
         sizes.append((max(1, math.ceil(w - 1e-9)), hc))
+    obstacles = getattr(opt, "obstacles", None)
+    if obstacles:
+        shapes = True            # free space round other islands isn't a box
+        # packed upside down (see above): the taken pixels flip the same way
+        obstacles = {(i, H - 1 - j) for i, j in obstacles}
     if not shapes:
         return pack_rects(sizes, W, H, opt.padding, opt.allow_rotate), locs, sizes
     import numpy as np
@@ -1764,7 +1778,8 @@ def _try_pack(islands, base, W, H, opt, shapes=None):
             masks.append(np.ones((1, 1), dtype=bool))
         else:
             masks.append(raster_cover(isl, loc, w, h))
-    return pack_shapes(masks, W, H, max(0, int(opt.padding)), opt.allow_rotate), locs, sizes
+    return pack_shapes(masks, W, H, max(0, int(opt.padding)), opt.allow_rotate,
+                       obstacles=obstacles), locs, sizes
 
 
 def run(islands, W, H, opt):
@@ -1815,8 +1830,17 @@ def run(islands, W, H, opt):
                                 lo2 = mid
                         base = lo2
         res, locs, sizes = _try_pack(active, base, W, H, opt)
-        if res is None and getattr(opt, "pack_shapes", False):
+        if res is None and getattr(opt, "pack_shapes", False) and not getattr(opt, "obstacles", None):
             res, locs, sizes = _try_pack(active, base, W, H, opt, shapes=False)
+        shrunk = 1.0
+        if res is None and getattr(opt, "obstacles", None):
+            # fitting into the free space round other islands: a little less density rather
+            # than nothing (reported)
+            for f in (0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5):
+                res, locs, sizes = _try_pack(active, base * f, W, H, opt)
+                if res is not None:
+                    base, shrunk = base * f, f
+                    break
         if res is None:
             return None, ("Islands don't fit in %d x %d at %.2f px/unit. Lower the density, use Fit, "
                           "or a bigger texture" % (W, H, base))
@@ -1840,6 +1864,7 @@ def run(islands, W, H, opt):
 
     stack_mirrored(islands, pairs)
     stats = {
+        "shrunk": locals().get("shrunk", 1.0),
         "density": base,
         "straight": sum(1 for i in sized if i.kind == "straight"),
         "aligned": sum(1 for i in sized if i.kind in ("aligned", "keep")),
@@ -4493,6 +4518,13 @@ if bpy is not None:
             name="Last Base Density", default=0.0, options={'HIDDEN'},
             description="Body px/unit of the last Pixel Perfect run (shown next to the multipliers)")
         last_size: StringProperty(default="", options={'HIDDEN'})
+        unwrap_scope: EnumProperty(
+            name="Unwrap", items=[
+                ('ALL', "All", "Unwrap every face of the objects in Edit Mode"),
+                ('SELECTED', "Selection", "Unwrap only the selected faces (of every object in Edit Mode): "
+                                          "same density as the other UVs, packed into the free space "
+                                          "round them")],
+            default='ALL')
         show_parts: BoolProperty(
             name="Show Parts", default=False,
             description="Colour the faces by body part in the 3D Viewport and the UV Editor "
@@ -4523,6 +4555,44 @@ if bpy is not None:
             default='SCALE')
         island_value: FloatProperty(name="Value", default=2.0, min=0.001, soft_max=64)
 
+    def rest_of_uvs(context, W, H):
+        """The UVs that stay where they are (faces not selected, not hidden): (the pixels they
+        cover, their base px/unit - each face's multiplier divided out - or None)."""
+        cells = set()
+        a2 = a3 = 0.0
+        for o in edit_objects(context):
+            bm = edit_bm(o.data)
+            uvl = bm.loops.layers.uv.active
+            if uvl is None:
+                continue
+            dl = bm.faces.layers.float.get(DENSITY_ATTR)
+            sl = bm.faces.layers.float.get(SCALE_ATTR)
+            mw = o.matrix_world
+            for f in bm.faces:
+                if f.hide or f.select:
+                    continue
+                poly = [(l[uvl].uv.x * W, l[uvl].uv.y * H) for l in f.loops]
+                x0 = max(0, math.floor(min(p[0] for p in poly)))
+                x1 = min(W - 1, math.ceil(max(p[0] for p in poly)))
+                y0 = max(0, math.floor(min(p[1] for p in poly)))
+                y1 = min(H - 1, math.ceil(max(p[1] for p in poly)))
+                before = len(cells)
+                for j in range(y0, y1 + 1):
+                    for i in range(x0, x1 + 1):
+                        if _point_in_poly(i + 0.5, j + 0.5, poly):
+                            cells.add((i, j))
+                if len(cells) == before and x1 >= x0 and y1 >= y0:      # sliver: its corners
+                    for x, y in poly:
+                        cells.add((min(max(int(x), 0), W - 1), min(max(int(y), 0), H - 1)))
+                if dl is not None and f[dl] > 0:
+                    continue             # fixed px/unit: says nothing about the base
+                k = f[sl] if sl is not None and f[sl] > 0 else 1.0
+                ar = area3d([tuple(mw @ l.vert.co) for l in f.loops])
+                a3 += ar * k * k
+                a2 += abs(signed_area2d(poly))
+        base = math.sqrt(a2 / a3) if a3 > EPS and a2 > EPS else None
+        return cells, base
+
     class UV_OT_pixel_perfect(bpy.types.Operator):
         bl_idname = "uv.pixel_perfect"
         bl_label = "Pixel Perfect UV"
@@ -4536,6 +4606,11 @@ if bpy is not None:
             ('PACK', "Pack", "Pack the islands in whole pixels at their current size"),
             ('STACK', "Stack Mirrored", "Put each -X island on top of its +X mirror twin")],
             default='ALL', options={'SKIP_SAVE'})
+        scope: EnumProperty(items=[
+            ('ALL', "All", "The selected islands are laid out on their own"),
+            ('SELECTED', "Fit In", "The selected islands get the density of the other UVs and are "
+                                   "packed into the free space round them")],
+            default='ALL', options={'SKIP_SAVE'})
 
         @classmethod
         def poll(cls, context):
@@ -4545,6 +4620,16 @@ if bpy is not None:
             s = context.scene.pixel_uv
             W, H, _ = texture_size(context, s)
             opt = options_from(s)
+            fit_note = ""
+            if getattr(self, "scope", 'ALL') == 'SELECTED':
+                cells, base = rest_of_uvs(context, W, H)
+                opt.obstacles = cells
+                if base:
+                    opt.density_mode, opt.density = "FIXED", base
+                    fit_note = ", density of the other UVs"
+                elif s.last_density > 0:
+                    opt.density_mode, opt.density = "FIXED", s.last_density
+                    fit_note = ", density of the last run"
             img = None
             if self.step == 'PACK' and s.preserve_texture:
                 img = find_image(context)
@@ -4596,13 +4681,17 @@ if bpy is not None:
                 if err:
                     self.report({'ERROR'}, err)
                     return {'CANCELLED'}
-                msg = "%d straightened (max stretch %.1f%%), %d kept shape, %.2f px/unit" % (
-                    st["straight"], st["max_distortion"] * 100, st["aligned"], st["density"])
-                try:
-                    s.last_density = st["density"]     # shown next to the multipliers
-                    s.last_size = "%d x %d" % (W, H)
-                except Exception:
-                    pass
+                msg = "%d straightened (max stretch %.1f%%), %d kept shape, %.2f px/unit%s" % (
+                    st["straight"], st["max_distortion"] * 100, st["aligned"], st["density"], fit_note)
+                if st.get("shrunk", 1.0) < 1.0:
+                    msg += " (texture full: the selection fits at %d%% of that density)" % round(
+                        100 * st["shrunk"])
+                if getattr(self, "scope", 'ALL') == 'ALL':
+                    try:
+                        s.last_density = st["density"]     # shown next to the multipliers
+                        s.last_size = "%d x %d" % (W, H)
+                    except Exception:
+                        pass
                 if st["mirrored"]:
                     msg += ", %d mirrored pairs stacked" % st["mirrored"]
                 if st["pixel"]:
@@ -5109,6 +5198,9 @@ if bpy is not None:
         uniform_islands: BoolProperty(name="Same Front and Back", default=True,
                                       description="One multiplier per seam island, and the same for "
                                                   "islands that are the front and back of a neck, arm or leg")
+        only_selected: BoolProperty(name="Selected Faces Only", default=False,
+                                    description="Parts are worked out on the whole character, but only "
+                                                "the selected faces get their multiplier")
 
         def invoke(self, context, event):
             for k, v in character_preset(context.scene.pixel_uv).items():
@@ -5126,10 +5218,11 @@ if bpy is not None:
             if not data:
                 return {'CANCELLED'}
             counts = {"head": 0, "hands": 0, "body": 0, "legs": 0, "props": 0, "misc": 0}
+            only = getattr(self, "only_selected", False)
             for o, bm, cents, parts in data:
                 dl, sl = face_layers(bm)
                 for (f, c), part in zip(cents, parts):
-                    if f[dl] > 0:
+                    if f[dl] > 0 or (only and not f.select):
                         continue
                     f[sl] = getattr(self, part)
                     counts[part] += 1
@@ -5833,23 +5926,52 @@ if bpy is not None:
                 done.append("%s: %s" % (name, "; ".join(m for _, m in proxy.messages)))
 
             saved = []
+            sel_only = s.unwrap_scope == 'SELECTED'
+            if sel_only and not any(f.select and not f.hide for o in edit_objects(context)
+                                    for f in edit_bm(o.data).faces):
+                self.report({'ERROR'}, "Auto Unwrap (Selection): select the faces to unwrap first")
+                return {'CANCELLED'}
             try:
                 if s.seam_method == 'MINE':
                     marked = sum(1 for o in edit_objects(context) for e in edit_bm(o.data).edges
-                                 if e.seam and not all(f.hide for f in e.link_faces))
+                                 if e.seam and not all(f.hide for f in e.link_faces)
+                                 and (not sel_only or any(f.select for f in e.link_faces)))
                     if not marked:
                         raise _StageError("no seams marked (Seams: Mine Only). Mark seams first, or "
                                           "pick Learned / Rules")
                     done.append("Seams: yours (%d marked)" % marked)
+                elif sel_only:
+                    # seams only inside the selection: the rest is hidden meanwhile, and the
+                    # selection's outline becomes a seam (it is an island border anyway)
+                    hidden = []
+                    for o in edit_objects(context):
+                        bm = edit_bm(o.data)
+                        hidden.append((o, bm, [f.hide for f in bm.faces]))
+                        for f in bm.faces:
+                            if not f.select:
+                                f.hide = True
+                        bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+                    try:
+                        stage("Seams", UV_OT_pixel_auto_seams)
+                    finally:
+                        for o, bm, hs in hidden:
+                            for f, h in zip(bm.faces, hs):
+                                f.hide = h
+                            for e in bm.edges:
+                                lf = e.link_faces
+                                if len(lf) == 2 and lf[0].select != lf[1].select:
+                                    e.seam = True
+                            bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
                 else:
                     stage("Seams", UV_OT_pixel_auto_seams)
                 for o in edit_objects(context):
                     bm = edit_bm(o.data)
                     saved.append((o, bm, [v.select for v in bm.verts], [e.select for e in bm.edges],
                                    [f.select for f in bm.faces]))
-                    for f in bm.faces:
-                        if not f.hide:
-                            f.select_set(True)
+                    if not sel_only:
+                        for f in bm.faces:
+                            if not f.hide:
+                                f.select_set(True)
                     bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
                 try:
                     res = bpy.ops.uv.unwrap(method='ANGLE_BASED', fill_holes=True, correct_aspect=True,
@@ -5859,8 +5981,10 @@ if bpy is not None:
                 if res != {'FINISHED'}:
                     raise _StageError("Blender's Unwrap was cancelled")
                 if s.unwrap_preset:
-                    stage("Density preset", UV_OT_pixel_character_density, **character_preset(s))
-                stage("Pixel Perfect", UV_OT_pixel_perfect, step='ALL')
+                    stage("Density preset", UV_OT_pixel_character_density, only_selected=sel_only,
+                          **character_preset(s))
+                stage("Pixel Perfect", UV_OT_pixel_perfect, step='ALL',
+                      scope='SELECTED' if sel_only else 'ALL')
             except _StageError as exc:
                 self.report({'ERROR'}, "Auto Unwrap: %s" % exc)
                 return {'CANCELLED'}
@@ -5922,6 +6046,7 @@ if bpy is not None:
             col = section.last.column()   # the main button stays visible when collapsed
             col.scale_y = 1.4
             col.operator("uv.pixel_auto_unwrap", icon='OUTLINER_OB_ARMATURE')
+            section.last.row(align=True).prop(s, "unwrap_scope", expand=True)
             if box:
                 row = box.row(align=True)
                 row.prop(s, "seam_method", expand=True)
