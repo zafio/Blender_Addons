@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 42),
+    "version": (0, 9, 43),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4051,8 +4051,16 @@ if bpy is not None:
     # BMesh object is freed, Blender invalidates every element taken from it.
     _KEEP_BMESH = []
 
+    _UV_RULE = [None]     # Auto Unwrap's Selection / UV Selection: forces the rule meanwhile
+
+    def uv_sync_off(context):
+        ts = getattr(context, "tool_settings", None) or getattr(context.scene, "tool_settings", None)
+        return ts is not None and not ts.use_uv_select_sync
+
     def uv_editor_selection(context):
         """True in the UV Editor with UV sync off: there the UV selection is the selection."""
+        if _UV_RULE[0] is not None:
+            return _UV_RULE[0]
         sp = getattr(context, "space_data", None)
         ts = getattr(context, "tool_settings", None) or getattr(context.scene, "tool_settings", None)
         return bool(sp is not None and sp.type == 'IMAGE_EDITOR' and ts is not None
@@ -4582,9 +4590,12 @@ if bpy is not None:
         unwrap_scope: EnumProperty(
             name="Unwrap", items=[
                 ('ALL', "All", "Unwrap every face of the objects in Edit Mode"),
-                ('SELECTED', "Selection", "Unwrap only the selected faces (of every object in Edit Mode): "
-                                          "same density as the other UVs, packed into the free space "
-                                          "round them")],
+                ('SELECTED', "Selection", "Unwrap only the mesh-selected faces (of every object in Edit "
+                                          "Mode), from any editor: same density as the other UVs, "
+                                          "packed into the free space round them"),
+                ('UV_SELECTED', "UV Selection", "Unwrap only the UV-selected islands (UV sync off), from "
+                                                "any editor - also the 3D Viewport: same density as the "
+                                                "other UVs shown, packed into the free space round them")],
             default='ALL')
         show_parts: BoolProperty(
             name="Show Parts", default=False,
@@ -6008,10 +6019,10 @@ if bpy is not None:
                 done.append("%s: %s" % (name, "; ".join(m for _, m in proxy.messages)))
 
             saved = []
-            sel_only = s.unwrap_scope == 'SELECTED'
-            # Selection follows the same rule as the buttons: the UV-selected islands in the UV
-            # Editor with sync off, the mesh-selected faces elsewhere
-            in_uv = uv_editor_selection(context)
+            sel_only = s.unwrap_scope != 'ALL'
+            # Selection: the mesh-selected faces; UV Selection: the UV-selected islands (with sync
+            # on they are the same) - whichever editor the button is pressed in
+            in_uv = s.unwrap_scope == 'UV_SELECTED' and uv_sync_off(context)
             chosen = {}
             for o in edit_objects(context):
                 bm = edit_bm(o.data)
@@ -6020,8 +6031,12 @@ if bpy is not None:
                                   if ((f.select and not f.hide) if uvl is None
                                       else face_selected(context, f, uvl, in_uv))}
             if sel_only and not any(chosen.values()):
-                self.report({'ERROR'}, "Auto Unwrap (Selection): select the faces to unwrap first")
+                self.report({'ERROR'}, "Auto Unwrap (%s): select the %s to unwrap first" % (
+                    ("UV Selection", "islands in the UV Editor") if in_uv else ("Selection", "faces")))
                 return {'CANCELLED'}
+            rule_before = _UV_RULE[0]
+            if sel_only:
+                _UV_RULE[0] = in_uv          # the later stages use the same rule
 
             def picked(o, f):
                 return f.index in chosen.get(o.name, ())
@@ -6126,6 +6141,7 @@ if bpy is not None:
                 self.report({'ERROR'}, "Auto Unwrap: %s" % exc)
                 return {'CANCELLED'}
             finally:
+                _UV_RULE[0] = rule_before
                 for o, bm, vs, es, fs, ls in saved:
                     for elems, st in ((bm.verts, vs), (bm.edges, es), (bm.faces, fs)):
                         for e, v in zip(elems, st):
