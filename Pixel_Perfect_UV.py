@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 41),
+    "version": (0, 9, 42),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -1842,6 +1842,10 @@ def run(islands, W, H, opt):
                     base, shrunk = base * f, f
                     break
         if res is None:
+            if getattr(opt, "obstacles", None):
+                return None, ("The selected islands don't fit in the free space, even at half the "
+                              "density: the other islands take %d%% of the %d x %d texture" % (
+                                  round(100.0 * len(opt.obstacles) / (W * H)), W, H))
             return None, ("Islands don't fit in %d x %d at %.2f px/unit. Lower the density, use Fit, "
                           "or a bigger texture" % (W, H, base))
         for isl, loc, (w, h), (x, y, rot) in zip(active, locs, sizes, res):
@@ -2039,6 +2043,9 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
             # top left corner first (boxes: no mirroring needed)
             res = [(x, H - y - (w if rot else h), rot) for (x, y, rot), (w, h) in zip(res, sizes)]
     if res is None:
+        if obstacles:
+            return ("The selected islands don't fit in the free space: the other islands take %d%% "
+                    "of the %d x %d texture" % (round(100.0 * len(obstacles) / (W * H)), W, H)), None, masks
         return "Islands don't fit in %d x %d at their current size" % (W, H), None, masks
     moves = []
     for g, (mx, my), (w, h), (x, y, rot) in zip(groups, boxes, sizes, res):
@@ -4610,11 +4617,12 @@ if bpy is not None:
         island_value: FloatProperty(name="Value", default=2.0, min=0.001, soft_max=64)
 
     def rest_of_uvs(context, W, H, exclude=None):
-        """The UVs that stay where they are - faces not in `exclude` ({(object name, face
-        index)}; default: not selected), not hidden: (the pixels they cover, their base px/unit
-        - each face's multiplier divided out - or None)."""
+        """The UVs that stay where they are - faces the editor shows, not in `exclude` ({(object
+        name, face index)}; default: not selected): (the pixels they cover, their base px/unit -
+        each face's multiplier divided out - or None)."""
         cells = set()
         a2 = a3 = 0.0
+        in_uv = uv_editor_selection(context)
         for o in edit_objects(context):
             bm = edit_bm(o.data)
             uvl = bm.loops.layers.uv.active
@@ -4626,6 +4634,9 @@ if bpy is not None:
             for f in bm.faces:
                 if f.hide or ((o.name, f.index) in exclude if exclude is not None else f.select):
                     continue
+                if not face_shown(context, f, in_uv):
+                    continue             # not in the UV Editor (another material's image...):
+                                         # its UVs aren't in the way
                 poly = [(l[uvl].uv.x * W, l[uvl].uv.y * H) for l in f.loops]
                 x0 = max(0, math.floor(min(p[0] for p in poly)))
                 x1 = min(W - 1, math.ceil(max(p[0] for p in poly)))
@@ -5287,10 +5298,13 @@ if bpy is not None:
                 return {'CANCELLED'}
             counts = {"head": 0, "hands": 0, "body": 0, "legs": 0, "props": 0, "misc": 0}
             only = getattr(self, "only_selected", False)
+            in_uv = uv_editor_selection(context)
             for o, bm, cents, parts in data:
                 dl, sl = face_layers(bm)
+                uvl = bm.loops.layers.uv.active
                 for (f, c), part in zip(cents, parts):
-                    if f[dl] > 0 or (only and not f.select):
+                    if f[dl] > 0 or (only and not (f.select if uvl is None
+                                                   else face_selected(context, f, uvl, in_uv))):
                         continue
                     f[sl] = getattr(self, part)
                     counts[part] += 1
@@ -5995,15 +6009,65 @@ if bpy is not None:
 
             saved = []
             sel_only = s.unwrap_scope == 'SELECTED'
-            if sel_only and not any(f.select and not f.hide for o in edit_objects(context)
-                                    for f in edit_bm(o.data).faces):
+            # Selection follows the same rule as the buttons: the UV-selected islands in the UV
+            # Editor with sync off, the mesh-selected faces elsewhere
+            in_uv = uv_editor_selection(context)
+            chosen = {}
+            for o in edit_objects(context):
+                bm = edit_bm(o.data)
+                uvl = bm.loops.layers.uv.active
+                chosen[o.name] = {f.index for f in bm.faces
+                                  if ((f.select and not f.hide) if uvl is None
+                                      else face_selected(context, f, uvl, in_uv))}
+            if sel_only and not any(chosen.values()):
                 self.report({'ERROR'}, "Auto Unwrap (Selection): select the faces to unwrap first")
                 return {'CANCELLED'}
+
+            def picked(o, f):
+                return f.index in chosen.get(o.name, ())
+
+            def mesh_select(only_chosen):
+                """Mesh selection = the chosen faces only (for seams and Blender's Unwrap, which
+                follow the mesh selection), or back to how it was."""
+                for o, bm, vs, es, fs, ls in saved:
+                    if only_chosen:
+                        for f in bm.faces:
+                            f.select_set(False)
+                        for f in bm.faces:
+                            if picked(o, f):
+                                f.select_set(True)
+                    else:
+                        for elems, st in ((bm.verts, vs), (bm.edges, es), (bm.faces, fs)):
+                            for e, v in zip(elems, st):
+                                e.select = v
+                    bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+
+            def uv_select_chosen():
+                """UV selection = the chosen faces, so the later stages act on them and fit
+                them round the rest of the UVs shown."""
+                for o, bm, vs, es, fs, ls in saved:
+                    uvl = bm.loops.layers.uv.active
+                    if uvl is None:
+                        continue
+                    for f in bm.faces:
+                        on = picked(o, f)
+                        for l in f.loops:
+                            l[uvl].select = on
+                            l[uvl].select_edge = on
+                    bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+
+            for o in edit_objects(context):
+                bm = edit_bm(o.data)
+                uvl = bm.loops.layers.uv.active
+                saved.append((o, bm, [v.select for v in bm.verts], [e.select for e in bm.edges],
+                              [f.select for f in bm.faces],
+                              None if uvl is None else
+                              [(l[uvl].select, l[uvl].select_edge) for f in bm.faces for l in f.loops]))
             try:
                 if s.seam_method == 'MINE':
                     marked = sum(1 for o in edit_objects(context) for e in edit_bm(o.data).edges
                                  if e.seam and not all(f.hide for f in e.link_faces)
-                                 and (not sel_only or any(f.select for f in e.link_faces)))
+                                 and (not sel_only or any(picked(o, f) for f in e.link_faces)))
                     if not marked:
                         raise _StageError("no seams marked (Seams: Mine Only). Mark seams first, or "
                                           "pick Learned / Rules")
@@ -6016,10 +6080,11 @@ if bpy is not None:
                         bm = edit_bm(o.data)
                         hidden.append((o, bm, [f.hide for f in bm.faces]))
                         for f in bm.faces:
-                            if not f.select:
+                            if not picked(o, f):
                                 f.hide = True
                         bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
                     try:
+                        mesh_select(True)
                         stage("Seams", UV_OT_pixel_auto_seams)
                     finally:
                         for o, bm, hs in hidden:
@@ -6027,20 +6092,19 @@ if bpy is not None:
                                 f.hide = h
                             for e in bm.edges:
                                 lf = e.link_faces
-                                if len(lf) == 2 and lf[0].select != lf[1].select:
+                                if len(lf) == 2 and picked(o, lf[0]) != picked(o, lf[1]):
                                     e.seam = True
                             bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
                 else:
                     stage("Seams", UV_OT_pixel_auto_seams)
-                for o in edit_objects(context):
-                    bm = edit_bm(o.data)
-                    saved.append((o, bm, [v.select for v in bm.verts], [e.select for e in bm.edges],
-                                   [f.select for f in bm.faces]))
-                    if not sel_only:
+                if sel_only:
+                    mesh_select(True)
+                else:
+                    for o, bm, vs, es, fs, ls in saved:
                         for f in bm.faces:
                             if not f.hide:
                                 f.select_set(True)
-                    bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+                        bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
                 try:
                     res = bpy.ops.uv.unwrap(method='ANGLE_BASED', fill_holes=True, correct_aspect=True,
                                             margin=0.0)
@@ -6048,6 +6112,11 @@ if bpy is not None:
                     raise _StageError("Unwrap failed: %s" % exc)
                 if res != {'FINISHED'}:
                     raise _StageError("Blender's Unwrap was cancelled")
+                if sel_only:
+                    # back to the mesh selection the editor showed, with only the unwrapped
+                    # faces UV-selected: the rest of the shown UVs are what they fit round
+                    mesh_select(False)
+                    uv_select_chosen()
                 if s.unwrap_preset:
                     stage("Density preset", UV_OT_pixel_character_density, only_selected=sel_only,
                           **character_preset(s))
@@ -6057,10 +6126,16 @@ if bpy is not None:
                 self.report({'ERROR'}, "Auto Unwrap: %s" % exc)
                 return {'CANCELLED'}
             finally:
-                for o, bm, vs, es, fs in saved:
+                for o, bm, vs, es, fs, ls in saved:
                     for elems, st in ((bm.verts, vs), (bm.edges, es), (bm.faces, fs)):
                         for e, v in zip(elems, st):
                             e.select = v
+                    uvl = bm.loops.layers.uv.active
+                    if ls is not None and uvl is not None:
+                        it = iter(ls)
+                        for f in bm.faces:
+                            for l in f.loops:
+                                l[uvl].select, l[uvl].select_edge = next(it)
                     bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
             self.report({'INFO'}, " | ".join(done))
             return {'FINISHED'}
