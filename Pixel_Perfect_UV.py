@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 40),
+    "version": (0, 9, 41),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -2014,12 +2014,34 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
         h = max(1, math.ceil(max(p[1] for p in pts) - my - 1e-6))
         boxes.append((mx, my))
         sizes.append((w, h))
-    res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate)
+    obstacles = getattr(opt, "obstacles", None)
+    if obstacles:
+        # fit round the islands that stay: their pixels are taken. Packed upside down like the
+        # rest (top left first), shapes rather than boxes, no 90 degree turns
+        import numpy as np
+        arrs = []
+        for g, (mx, my), (w, h) in zip(groups, boxes, sizes):
+            a = np.zeros((h, w), dtype=bool)
+            for k in g:
+                for i, j in masks[k]:
+                    li, lj = i - mx, j - my
+                    if 0 <= li < w and 0 <= lj < h:
+                        a[h - 1 - lj, li] = True
+            if not a.any():
+                a[:, :] = True
+            arrs.append(a)
+        got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False,
+                          obstacles={(i, H - 1 - j) for i, j in obstacles})
+        res = None if got is None else [(x, H - y - h, False) for (x, y, _), (w, h) in zip(got, sizes)]
+    else:
+        res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate)
+        if res is not None:
+            # top left corner first (boxes: no mirroring needed)
+            res = [(x, H - y - (w if rot else h), rot) for (x, y, rot), (w, h) in zip(res, sizes)]
     if res is None:
         return "Islands don't fit in %d x %d at their current size" % (W, H), None, masks
     moves = []
     for g, (mx, my), (w, h), (x, y, rot) in zip(groups, boxes, sizes, res):
-        y = H - y - (w if rot else h)      # top left corner first (boxes: no mirroring needed)
         for k in g:
             loc = [(px - mx, py - my) for px, py in islands[k].uv]
             if rot:
@@ -4022,18 +4044,46 @@ if bpy is not None:
     # BMesh object is freed, Blender invalidates every element taken from it.
     _KEEP_BMESH = []
 
+    def uv_editor_selection(context):
+        """True in the UV Editor with UV sync off: there the UV selection is the selection."""
+        sp = getattr(context, "space_data", None)
+        ts = getattr(context, "tool_settings", None) or getattr(context.scene, "tool_settings", None)
+        return bool(sp is not None and sp.type == 'IMAGE_EDITOR' and ts is not None
+                    and not ts.use_uv_select_sync)
+
+    def face_selected(context, f, uvl, in_uv=None):
+        """The selection the buttons act on: UV-selected islands in the UV Editor (sync off),
+        mesh-selected faces elsewhere."""
+        if f.hide or not f.select:
+            return False
+        if in_uv is None:
+            in_uv = uv_editor_selection(context)
+        return not in_uv or all(l[uvl].select for l in f.loops)
+
+    def face_shown(context, f, in_uv=None):
+        """Faces the editor shows (the UV Editor with sync off shows the mesh-selected ones)."""
+        if f.hide:
+            return False
+        if in_uv is None:
+            in_uv = uv_editor_selection(context)
+        return f.select or not in_uv
+
     def collect(context, W, H, keep_rot=frozenset(), all_faces=False):
-        """FaceRecs of the selected faces (all visible faces when nothing is selected, every
+        """FaceRecs of the selected faces - UV-selected islands in the UV Editor with sync off,
+        mesh-selected faces elsewhere - or of every shown face when nothing is selected (every
         face including hidden ones with all_faces)."""
         objs = edit_objects(context)
         bms = []
         _KEEP_BMESH.clear()
         any_sel = False
+        in_uv = uv_editor_selection(context)
         for o in objs:
             bm = edit_bm(o.data)
             bms.append((o, bm))
             _KEEP_BMESH.append(bm)
-            if not all_faces and not any_sel and any(f.select and not f.hide for f in bm.faces):
+            uvl0 = bm.loops.layers.uv.active
+            if not all_faces and not any_sel and uvl0 is not None and \
+                    any(face_selected(context, f, uvl0, in_uv) for f in bm.faces):
                 any_sel = True
         recs = []
         # world positions measured from the character's own mirror plane (the biggest mesh's)
@@ -4048,8 +4098,12 @@ if bpy is not None:
             sl = bm.faces.layers.float.get(SCALE_ATTR)
             mw = o.matrix_world
             for f in bm.faces:
-                if not all_faces and (f.hide or (any_sel and not f.select)):
-                    continue
+                if not all_faces:
+                    if any_sel:
+                        if not face_selected(context, f, uvl, in_uv):
+                            continue
+                    elif not face_shown(context, f, in_uv):
+                        continue
                 loops = list(f.loops)
                 p3 = [tuple(mw @ l.vert.co) for l in loops]
                 if off:
@@ -4555,9 +4609,10 @@ if bpy is not None:
             default='SCALE')
         island_value: FloatProperty(name="Value", default=2.0, min=0.001, soft_max=64)
 
-    def rest_of_uvs(context, W, H):
-        """The UVs that stay where they are (faces not selected, not hidden): (the pixels they
-        cover, their base px/unit - each face's multiplier divided out - or None)."""
+    def rest_of_uvs(context, W, H, exclude=None):
+        """The UVs that stay where they are - faces not in `exclude` ({(object name, face
+        index)}; default: not selected), not hidden: (the pixels they cover, their base px/unit
+        - each face's multiplier divided out - or None)."""
         cells = set()
         a2 = a3 = 0.0
         for o in edit_objects(context):
@@ -4569,7 +4624,7 @@ if bpy is not None:
             sl = bm.faces.layers.float.get(SCALE_ATTR)
             mw = o.matrix_world
             for f in bm.faces:
-                if f.hide or f.select:
+                if f.hide or ((o.name, f.index) in exclude if exclude is not None else f.select):
                     continue
                 poly = [(l[uvl].uv.x * W, l[uvl].uv.y * H) for l in f.loops]
                 x0 = max(0, math.floor(min(p[0] for p in poly)))
@@ -4621,15 +4676,6 @@ if bpy is not None:
             W, H, _ = texture_size(context, s)
             opt = options_from(s)
             fit_note = ""
-            if getattr(self, "scope", 'ALL') == 'SELECTED':
-                cells, base = rest_of_uvs(context, W, H)
-                opt.obstacles = cells
-                if base:
-                    opt.density_mode, opt.density = "FIXED", base
-                    fit_note = ", density of the other UVs"
-                elif s.last_density > 0:
-                    opt.density_mode, opt.density = "FIXED", s.last_density
-                    fit_note = ", density of the last run"
             img = None
             if self.step == 'PACK' and s.preserve_texture:
                 img = find_image(context)
@@ -4647,6 +4693,28 @@ if bpy is not None:
                 self.report({'WARNING'}, "No faces")
                 return {'CANCELLED'}
             islands = find_islands(recs)
+            # only part of the layout selected: fit in round the rest (it doesn't move and isn't
+            # overlapped; the selection gets its density)
+            partial = False
+            if self.step in ('ALL', 'PACK') and img is None:
+                chosen = {(r.ref[2].name, r.ref[1][0].face.index) for r in recs if r.ref[1]}
+                partial = getattr(self, "scope", 'ALL') == 'SELECTED' or any(
+                    not f.hide and (o.name, f.index) not in chosen
+                    for o in objs for f in edit_bm(o.data).faces)
+                if partial:
+                    cells, base = rest_of_uvs(context, W, H, exclude=chosen)
+                    if cells:
+                        opt.obstacles = cells
+                        fit_note = ", fitted round the other UVs"
+                        if self.step == 'ALL':
+                            if base:
+                                opt.density_mode, opt.density = "FIXED", base
+                                fit_note += " at their density"
+                            elif s.last_density > 0:
+                                opt.density_mode, opt.density = "FIXED", s.last_density
+                                fit_note += " at the last run's density"
+                    else:
+                        partial = False
 
             if self.step == 'STACK':
                 n = run_stack_only(islands)
@@ -4665,7 +4733,7 @@ if bpy is not None:
                     self.report({'ERROR'}, err)
                     return {'CANCELLED'}
                 st = {}
-                msg = "Packed %d islands" % len(islands)
+                msg = "Packed %d islands%s" % (len(islands), fit_note)
                 if img is not None:
                     src = read_pixels(img)
                     backup_image(img, src)
@@ -4686,7 +4754,7 @@ if bpy is not None:
                 if st.get("shrunk", 1.0) < 1.0:
                     msg += " (texture full: the selection fits at %d%% of that density)" % round(
                         100 * st["shrunk"])
-                if getattr(self, "scope", 'ALL') == 'ALL':
+                if not partial:
                     try:
                         s.last_density = st["density"]     # shown next to the multipliers
                         s.last_size = "%d x %d" % (W, H)
