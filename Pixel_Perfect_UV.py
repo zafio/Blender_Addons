@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 47),
+    "version": (0, 9, 48),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -1951,6 +1951,120 @@ def run(islands, W, H, opt):
         "max_distortion": max((i.distortion for i in sized if i.kind == "straight"), default=0.0),
     }
     return stats, None
+
+
+# ---- folding the mirrored halves (Fold Mirrored / Symmetrize / Ctrl+F) ------------------
+
+def mirror_twins(recs, tol_rel=6e-3, size=None):
+    """Each face's side of the mirror plane (X = 0 in recs' p3, already measured from the
+    character's own plane): -1, 0 (on it) or +1, and for -X faces their +X twin:
+    {face: (twin face, [twin corner for each corner])}. Also the tolerance used."""
+    pts = [p for r in recs for p in r.p3]
+    if not pts:
+        return [], {}, 0.0
+    if not size:     # the whole model's size, when recs are only part of it
+        size = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3)) or 1.0
+    tol = tol_rel * size
+    cent = [tuple(sum(p[k] for p in r.p3) / len(r.p3) for k in range(3)) for r in recs]
+    side = []
+    for r in recs:
+        pos = any(p[0] > tol for p in r.p3)
+        neg = any(p[0] < -tol for p in r.p3)
+        side.append(0 if pos == neg else (1 if pos else -1))   # 0: crosses / on the line
+    cell = 4.0 * tol
+
+    def key(c):
+        return (math.floor(c[0] / cell), math.floor(c[1] / cell), math.floor(c[2] / cell))
+    grid = defaultdict(list)
+    for i, c in enumerate(cent):
+        if side[i] > 0:
+            grid[key(c)].append(i)
+    twins = {}
+    for i, c in enumerate(cent):
+        if side[i] >= 0:
+            continue
+        m = (-c[0], c[1], c[2])
+        kx, ky, kz = key(m)
+        best = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for j in grid.get((kx + dx, ky + dy, kz + dz), ()):
+                        if len(recs[j].p3) != len(recs[i].p3):
+                            continue
+                        d = _len3(cent[j], m)
+                        if d <= 2 * tol and (best is None or d < best[0]):
+                            best = (d, j)
+        if best is None:
+            continue
+        j = best[1]
+        corners = []
+        for p in recs[i].p3:
+            mp = (-p[0], p[1], p[2])
+            k = min(range(len(recs[j].p3)), key=lambda k: _len3(recs[j].p3[k], mp))
+            if _len3(recs[j].p3[k], mp) > 2 * tol:
+                corners = None
+                break
+            corners.append(k)
+        if corners is not None and len(set(corners)) == len(corners):
+            twins[i] = (j, corners)
+    return side, twins, tol
+
+
+def is_folded(recs, faces, twins, eps=0.05):
+    """True when every -X face of `faces` with a twin lies exactly on it (halves stacked)."""
+    any_pair = False
+    for i in faces:
+        t = twins.get(i)
+        if t is None:
+            continue
+        any_pair = True
+        j, cs = t
+        if any(abs(recs[i].uv[a][0] - recs[j].uv[b][0]) > eps or
+               abs(recs[i].uv[a][1] - recs[j].uv[b][1]) > eps for a, b in enumerate(cs)):
+            return False
+    return any_pair
+
+
+def fold_faces(recs, faces, twins):
+    """Stacks each -X face of `faces` on its +X twin. Returns {face: new px UVs}."""
+    out = {}
+    for i in faces:
+        t = twins.get(i)
+        if t is not None:
+            j, cs = t
+            out[i] = [recs[j].uv[b] for b in cs]
+    return out
+
+
+def symmetrize_faces(recs, faces, twins, axis, tol):
+    """The faces' centre-line corners onto the vertical line x = axis (px), and each -X face
+    the reflection of its +X twin across it: the island mirror-symmetric, or unfolded.
+    Returns {face: new px UVs}."""
+    out = {}
+    for i in faces:
+        r = recs[i]
+        uv = list(out.get(i, r.uv))
+        if i not in twins:
+            changed = False
+            for a, p in enumerate(r.p3):
+                if abs(p[0]) <= tol:
+                    uv[a] = (axis, uv[a][1])
+                    changed = True
+            if changed:
+                out[i] = uv
+    for i in faces:
+        t = twins.get(i)
+        if t is None:
+            continue
+        j, cs = t
+        src = out.get(j, recs[j].uv)
+        uv = []
+        for a, b in enumerate(cs):
+            x, y = src[b]
+            uv.append((axis, y) if abs(recs[i].p3[a][0]) <= tol else (2 * axis - x, y))
+        out[i] = uv
+    return out
 
 
 def _bbox_area(pts):
@@ -4225,6 +4339,89 @@ if bpy is not None:
                     o.name))
         return objs, recs
 
+    def model_size(objs):
+        """Biggest extent of the objects in Edit Mode (world units)."""
+        pts = [o.matrix_world @ v.co for o in objs for v in edit_bm(o.data).verts]
+        if not pts:
+            return None
+        return max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3)) or None
+
+    def apply_face_uvs(objs, recs, new, W, H):
+        """Writes {face: px UVs} to the faces' loops."""
+        for i, uv in new.items():
+            uvl, loops, _ = recs[i].ref
+            for l, (x, y) in zip(loops, uv):
+                l[uvl].uv = (x / W, y / H)
+            recs[i].uv = list(uv)
+        for o in objs:
+            bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
+
+    class UV_OT_pixel_fold_toggle(bpy.types.Operator):
+        bl_idname = "uv.pixel_fold_toggle"
+        bl_label = "Fold / Unfold Mirrored"
+        bl_description = ("Fold the island under the cursor down the character's centre line, or "
+                          "unfold it across the vertical line through the UV vertex under the cursor")
+        bl_options = {'REGISTER', 'UNDO'}
+
+        @classmethod
+        def poll(cls, context):
+            return (context.mode == 'EDIT_MESH' and context.area is not None
+                    and context.area.type == 'IMAGE_EDITOR')
+
+        def invoke(self, context, event):
+            s = context.scene.pixel_uv
+            W, H, _ = texture_size(context, s)
+            objs, recs = collect(context, W, H, all_faces=True)
+            shown = [i for i, r in enumerate(recs) if r.ref and r.ref[1]
+                     and face_shown(context, r.ref[1][0].face)]
+            if not shown:
+                self.report({'WARNING'}, "No faces shown")
+                return {'CANCELLED'}
+            v2d = context.region.view2d
+            mx, my = event.mouse_region_x, event.mouse_region_y
+            best = None
+            for i in shown:
+                for a, (x, y) in enumerate(recs[i].uv):
+                    rx, ry = v2d.view_to_region(x / W, y / H, clip=False)
+                    d = (rx - mx) ** 2 + (ry - my) ** 2
+                    if best is None or d < best[0]:
+                        best = (d, i, a)
+            if best is None or best[0] > 40 ** 2:
+                self.report({'WARNING'}, "Put the cursor over a UV vertex of the island to fold")
+                return {'CANCELLED'}
+            return self.toggle(context, objs, recs, W, H, shown, best[1], best[2])
+
+        def toggle(self, context, objs, recs, W, H, shown, fi, corner):
+            sub = [recs[i] for i in shown]
+            side, twins, tol = mirror_twins(sub, size=model_size(objs))
+            local = {g: k for k, g in enumerate(shown)}
+            target = set()
+            for isl in find_islands(sub):
+                if local[fi] in isl.face_ids:
+                    target = set(isl.face_ids)
+                    break
+            # the other half too, when the island is one half on its own
+            one_side = len({side[i] for i in target} - {0}) == 1
+            partners = {j for i, (j, _) in twins.items() if i in target}
+            partners |= {i for i, (j, _) in twins.items() if j in target}
+            if one_side and partners - target:
+                for isl in find_islands(sub):
+                    if set(isl.face_ids) & partners:
+                        target |= set(isl.face_ids)
+            if not any(i in twins for i in target):
+                self.report({'WARNING'}, "This island has no mirrored halves to fold")
+                return {'CANCELLED'}
+            if is_folded(sub, target, twins):
+                axis = sub[local[fi]].uv[corner][0]
+                new = symmetrize_faces(sub, target, twins, axis, tol)
+                what = "Unfolded"
+            else:
+                new = fold_faces(sub, target, twins)
+                what = "Folded"
+            apply_face_uvs(objs, sub, new, W, H)
+            self.report({'INFO'}, "%s %d faces" % (what, len(new)))
+            return {'FINISHED'}
+
     def write_back(objs, recs, islands, W, H):
         for isl in islands:
             if isl.new is None:
@@ -4778,7 +4975,12 @@ if bpy is not None:
             ('STRAIGHTEN', "Straighten", "Straighten / align islands, keeping their size and place"),
             ('SNAP', "Snap to Pixels", "Snap the current UVs to the pixel grid"),
             ('PACK', "Pack", "Pack the islands in whole pixels at their current size"),
-            ('STACK', "Stack Mirrored", "Put each -X island on top of its +X mirror twin")],
+            ('STACK', "Stack Mirrored", "Put each -X island on top of its +X mirror twin"),
+            ('FOLD', "Fold Mirrored", "Fold the selected islands down the character's centre line: "
+                                      "the -X half on top of the +X half (the face too)"),
+            ('SYMMETRIZE', "Symmetrize", "Make the selected islands mirror-symmetric: the centre "
+                                         "line on a pixel border, the -X half the mirror image of "
+                                         "the +X half")],
             default='ALL', options={'SKIP_SAVE'})
         scope: EnumProperty(items=[
             ('ALL', "All", "The selected islands are laid out on their own"),
@@ -4834,6 +5036,35 @@ if bpy is not None:
             finally:
                 _UV_RULE[0], _IGNORE_SELECTION[0] = rule_before, all_before
 
+        def _fold(self, context, objs, recs, W, H):
+            side, twins, tol = mirror_twins(recs, size=model_size(objs))
+            faces = list(range(len(recs)))
+            if self.step == 'FOLD':
+                new = fold_faces(recs, faces, twins)
+                n = sum(1 for i in faces if side[i] < 0)
+                done = "Folded %d of %d -X faces onto their +X twins" % (len(new), n)
+            else:
+                new = {}
+                for isl in find_islands(recs):
+                    fs = isl.face_ids
+                    xs = [recs[i].uv[a][0] for i in fs for a, p in enumerate(recs[i].p3)
+                          if abs(p[0]) <= tol]
+                    if not xs or not any(i in twins for i in fs):
+                        continue
+                    axis = round(sum(xs) / len(xs))
+                    new.update(symmetrize_faces(recs, fs, twins, axis, tol))
+                done = "Symmetrized %d faces" % len(new)
+            if not new:
+                self.report({'WARNING'}, "Nothing to %s: no -X faces with a mirror twin in the "
+                                         "selection" % ("fold" if self.step == 'FOLD' else "symmetrize"))
+                return {'CANCELLED'}
+            apply_face_uvs(objs, recs, new, W, H)
+            missing = sum(1 for i in range(len(recs)) if side[i] < 0 and i not in twins)
+            if missing:
+                done += " (%d without an exact twin left as they were)" % missing
+            self.report({'INFO'}, done)
+            return {'FINISHED'}
+
         def _execute(self, context):
             s = context.scene.pixel_uv
             W, H, _ = texture_size(context, s)
@@ -4855,6 +5086,8 @@ if bpy is not None:
             if not recs:
                 self.report({'WARNING'}, "No faces")
                 return {'CANCELLED'}
+            if self.step in ('FOLD', 'SYMMETRIZE'):
+                return self._fold(context, objs, recs, W, H)
             islands = find_islands(recs)
             if self.step in ('ALL', 'PACK') and s.group_pack:
                 set_pack_groups(context, islands, recs, s)
@@ -6526,6 +6759,9 @@ if bpy is not None:
             row = layout.row(align=True)
             row.operator("uv.pixel_perfect", text="Stack Mirrored", icon='MOD_MIRROR').step = 'STACK'
             row.operator("uv.pixel_fill", icon='SNAP_FACE_CENTER')
+            row = layout.row(align=True)
+            row.operator("uv.pixel_perfect", text="Fold Mirrored", icon='MOD_MIRROR').step = 'FOLD'
+            row.operator("uv.pixel_perfect", text="Symmetrize").step = 'SYMMETRIZE'
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
@@ -6562,6 +6798,7 @@ if bpy is not None:
     classes = (
         PixelUVSettings,
         UV_OT_pixel_perfect,
+        UV_OT_pixel_fold_toggle,
         UV_OT_pixel_density_from_selection,
         UV_OT_pixel_island_density,
         UV_OT_pixel_select_custom,
@@ -6597,6 +6834,8 @@ if bpy is not None:
         if kc:
             km = kc.keymaps.new(name="UV Editor", space_type='EMPTY')
             kmi = km.keymap_items.new(UV_OT_pixel_move.bl_idname, 'G', 'PRESS', alt=True)
+            addon_keymaps.append((km, kmi))
+            kmi = km.keymap_items.new(UV_OT_pixel_fold_toggle.bl_idname, 'F', 'PRESS', ctrl=True)
             addon_keymaps.append((km, kmi))
         bpy.types.Scene.pixel_uv = PointerProperty(type=PixelUVSettings)
         bpy.types.Object.pixuv_seam_type = EnumProperty(
