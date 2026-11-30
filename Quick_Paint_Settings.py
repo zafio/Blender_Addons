@@ -2,10 +2,10 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 21),
+    "version": (0, 0, 22),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
-                "Shift+Tab image list (Image Editor, 3D View Texture Paint), Shift+Q swap last two. "
+                "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
                 "Blend pie: RMB, Shift+X swap blend, Alt+X black & white, Alt+R reload painted image",
     "warning": "",
     "wiki_url": "",
@@ -1519,15 +1519,56 @@ def ensure_image_node(mat, image):
     return node, True
 
 
+def _main_bsdf(mat):
+    """Principled BSDF feeding the Material Output (else the first one), or None."""
+    nodes = mat.node_tree.nodes
+    bsdfs = [n for n in nodes if n.type == 'BSDF_PRINCIPLED']
+    for link in mat.node_tree.links:
+        if link.to_node.type == 'OUTPUT_MATERIAL' and link.from_node in bsdfs:
+            return link.from_node
+    return bsdfs[0] if bsdfs else None
+
+
+def wire_to_base_color(mat, node):
+    """Connect the image node's Color to the Principled BSDF's Base Color (replacing what was
+    plugged in there). Returns False when the material has no Principled BSDF."""
+    bsdf = _main_bsdf(mat)
+    if bsdf is None or "Base Color" not in bsdf.inputs:
+        return False
+    base = bsdf.inputs["Base Color"]
+    if any(link.from_node == node and link.to_socket == base for link in mat.node_tree.links):
+        return True
+    mat.node_tree.links.new(node.outputs["Color"], base)
+    return True
+
+
+def active_material_image(obj):
+    """Image of the active Image Texture node / paint slot of the object's active material."""
+    mat = obj.active_material if obj is not None else None
+    if mat is None or getattr(mat, "node_tree", None) is None:
+        return None
+    node = mat.node_tree.nodes.active
+    if node is not None and node.type == 'TEX_IMAGE' and node.image is not None:
+        return node.image
+    images = list(mat.texture_paint_images)
+    k = mat.paint_active_slot
+    return images[k] if 0 <= k < len(images) else None
+
+
+def picks_affect_objects(context):
+    """Picks paint / assign on objects: Texture Paint (any editor) or Object Mode in the 3D View."""
+    space = context.space_data
+    in_3d_object_mode = context.mode == 'OBJECT' and space is not None and space.type == 'VIEW_3D'
+    return (context.mode == 'PAINT_TEXTURE' or in_3d_object_mode) and bool(paint_target_objects(context))
+
+
 def new_material_for(obj, image):
     """Material named after the object, with an Image Texture node (wired to Base Color)."""
     mat = bpy.data.materials.new(name=obj.name)
     if hasattr(mat, "use_nodes"):
         mat.use_nodes = True
     node, _ = ensure_image_node(mat, image)
-    bsdf = next((n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
-    if bsdf is not None and "Base Color" in bsdf.inputs:
-        mat.node_tree.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+    wire_to_base_color(mat, node)
     if len(obj.data.materials) == 0:
         obj.data.materials.append(mat)
     else:
@@ -1561,7 +1602,7 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
         if image is None:
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
-        if context.mode == 'PAINT_TEXTURE' and _paint_obj(context) is not None:
+        if picks_affect_objects(context):
             if not self._paint(context, image):
                 return {'CANCELLED'}
         space = _image_editor(context)
@@ -1575,6 +1616,8 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
     def _paint(self, context, image):
         ip = context.scene.tool_settings.image_paint
         old = current_paint_texture(context)[1]
+        if old is None and ip.mode == 'MATERIAL':
+            old = active_material_image(_paint_obj(context))     # Object Mode
         objs = paint_target_objects(context)
         if ip.mode == 'MATERIAL':
             missing = [o for o in objs if not has_material(o)]
@@ -1590,7 +1633,7 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
             ip.canvas = image
             remember_paint_texture(context, -1, image)
         else:
-            added = 0
+            added = unwired = 0
             done = set()
             for obj in objs:
                 mat = obj.active_material
@@ -1599,13 +1642,19 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
                 done.add(mat.name)
                 node, new = ensure_image_node(mat, image)
                 added += new
+                if not wire_to_base_color(mat, node):
+                    unwired += 1
                 make_active_paint_node(mat, node)
             active = _paint_obj(context)
-            if active.active_material is not None:
+            if active is not None and active.active_material is not None:
                 remember_paint_texture(context, active.active_material_index, image)
+            notes = []
             if added:
-                self.report({'INFO'}, f"Added an Image Texture node for '{image.name}' to "
-                                      f"{added} material(s)")
+                notes.append(f"added an Image Texture node to {added} material(s)")
+            if unwired:
+                notes.append(f"{unwired} material(s) have no Principled BSDF to wire into")
+            if notes:
+                self.report({'INFO'}, f"'{image.name}': " + "; ".join(notes))
         sync_image_editors(context, old, image)
         return True
 
@@ -1711,6 +1760,8 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             else:
                 space = _image_editor(context)
                 current = space.image if space is not None else current_paint_texture(context)[1]
+                if current is None and space is None:
+                    current = active_material_image(_paint_obj(context))
                 col = layout.column(align=True)
                 for img in images:
                     row = col.row(align=True)
@@ -1727,14 +1778,16 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
 
 
 class SNA_OT_Texture_List(bpy.types.Operator):
-    """Shift+Tab: the image list (Image Editor in any mode, 3D View in Texture Paint)"""
+    """Shift+Tab: the image list (Image Editor in any mode, 3D View in Texture Paint or Object Mode)"""
     bl_idname = "sna.texture_list"
     bl_label = "Image List"
     bl_options = {'INTERNAL'}
 
     @classmethod
     def poll(cls, context):
-        return is_texture_paint(context) or _image_editor(context) is not None
+        space = context.space_data
+        in_3d_object_mode = context.mode == 'OBJECT' and space is not None and space.type == 'VIEW_3D'
+        return is_texture_paint(context) or _image_editor(context) is not None or in_3d_object_mode
 
     def invoke(self, context, event):
         bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
@@ -1780,6 +1833,10 @@ def register_keys_paint_textures():
             # Blender's own Alt+R through in the Image Editor)
             kmi = km.keymap_items.new("sna.reload_paint_image", type="R", value="PRESS", alt=True)
             addon_keymaps[f'{tag}_RELOAD'] = (km, kmi)
+    # 3D View Object Mode: Shift+Tab image list too (the owner removed Blender's snap toggle there)
+    km = kc.keymaps.new(name="Object Mode", space_type="EMPTY")
+    kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
+    addon_keymaps['OB_TEXLIST'] = (km, kmi)
     # UV Editor (edit mode) keymap is checked before "Image": Shift+Tab image list there too
     km = kc.keymaps.new(name="UV Editor", space_type="EMPTY")
     kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
