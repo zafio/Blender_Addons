@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 36),
+    "version": (0, 0, 37),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1928,6 +1928,22 @@ def _link_proportions_changed(op, context):
         op.link_xy = False
 
 
+NEW_IMAGE_SETTINGS = ("name", "width_prev", "height_prev", "width", "height", "color", "alpha",
+                      "generated_type", "float_buffer", "link_proportions", "link_xy")
+
+
+class SNA_OT_Close_Popup(bpy.types.Operator):
+    """Close this popup"""
+    bl_idname = "sna.close_popup"
+    bl_label = "Cancel"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        if context.window:
+            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        return {'CANCELLED'}
+
+
 class SNA_OT_New_Image(bpy.types.Operator):
     """Blender's New Image, plus a Pixel Grid generated type (Pixeluv's 1-pixel checker)"""
     bl_idname = "sna.new_image"
@@ -1964,11 +1980,42 @@ class SNA_OT_New_Image(bpy.types.Operator):
                                             "opaque), packed into the .blend")],
         default='BLANK')
     float_buffer: bpy.props.BoolProperty(name="32-bit Float", default=False)
+    # set on the footer buttons: create right away (no dialog), and optionally use the image
+    # like picking it in the Shift+Tab list
+    confirm: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+    assign: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
+        if self.confirm:
+            return self._confirm(context, event)
         self.width_prev, self.height_prev = self.width, self.height   # remembered values
+        # Own popup (not invoke_props_dialog) so the footer can have OK / OK and Assign / Cancel;
         # as wide as the Shift+Tab list it's opened from
-        return context.window_manager.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH)
+        return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
+
+    def _confirm(self, context, event):
+        """Footer button: make the image, assign it if asked, close the popup."""
+        img = self._make_image(context)
+        window = context.window
+        status = 'DONE'
+        if self.assign:
+            status, notes = apply_image(context, img)
+            if status == 'DONE':
+                remember_image(img)
+                if notes:
+                    self.report({'INFO'}, f"'{img.name}': " + "; ".join(notes))
+        if window:
+            if status == 'ASK':          # objects without material: the usual question
+                _pending_pick["image"] = img.name
+                area, region = context.area, context.region
+
+                def ask():
+                    with bpy.context.temp_override(window=window, area=area, region=region):
+                        bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
+                close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
+            else:
+                close_popup_by_cursor(window, event.mouse_x, event.mouse_y)
+        return {'FINISHED'}
 
     def draw(self, context):
         layout = self.layout
@@ -1992,8 +2039,31 @@ class SNA_OT_New_Image(bpy.types.Operator):
         flags = right.row()
         flags.prop(self, "alpha")
         flags.prop(self, "float_buffer")
+        # footer: narrow OK, OK and Assign, Cancel
+        layout.separator()
+        footer = layout.row(align=True)
+        for text, assign, width in (("OK", False, 2.5), ("OK and Assign", True, 0)):
+            cell = footer.row(align=True)
+            if width:
+                cell.ui_units_x = width
+            op = cell.operator("sna.new_image", text=text)
+            for key in NEW_IMAGE_SETTINGS:
+                setattr(op, key, getattr(self, key))
+            op.confirm = True
+            op.assign = assign
+        cancel = footer.row(align=True)
+        cancel.ui_units_x = 4
+        cancel.operator("sna.close_popup", text="Cancel")
 
     def execute(self, context):
+        img = self._make_image(context)
+        if self.assign:
+            status, _ = apply_image(context, img, no_material='MATERIAL')
+            if status == 'DONE':
+                remember_image(img)
+        return {'FINISHED'}
+
+    def _make_image(self, context):
         pixel_grid = self.generated_type == 'PIXEL_GRID'
         img = bpy.data.images.new(self.name, self.width, self.height,
                                   alpha=self.alpha, float_buffer=self.float_buffer)
@@ -2007,7 +2077,7 @@ class SNA_OT_New_Image(bpy.types.Operator):
         if space is not None:
             show_in_image_editor(space, img)
         self.report({'INFO'}, f"New image {img.name}")
-        return {'FINISHED'}
+        return img
 
 
 class SNA_OT_New_Material(bpy.types.Operator):
@@ -2356,6 +2426,7 @@ def register():
     bpy.utils.register_class(SNA_OT_Add_Image_Node)
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
+    bpy.utils.register_class(SNA_OT_Close_Popup)
     bpy.utils.register_class(SNA_OT_New_Image)
     bpy.utils.register_class(SNA_OT_New_Material)
     bpy.utils.register_class(SNA_OT_Delete_Material)
@@ -2398,6 +2469,7 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Delete_Material)
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_New_Image)
+    bpy.utils.unregister_class(SNA_OT_Close_Popup)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
     bpy.utils.unregister_class(SNA_OT_Add_Image_Node)
