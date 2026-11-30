@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 33),
+    "version": (0, 0, 34),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1926,11 +1926,12 @@ class SNA_OT_New_Image(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.width_prev, self.height_prev = self.width, self.height   # remembered values
-        return context.window_manager.invoke_props_dialog(self, width=420)
+        # as wide as the Shift+Tab list it's opened from
+        return context.window_manager.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH)
 
     def draw(self, context):
         layout = self.layout
-        split = layout.split(factor=0.6)
+        split = layout.split(factor=0.5)
         # left: name and size (X and Y on one line)
         left = split.column(align=True)
         left.prop(self, "name", text="")
@@ -1943,8 +1944,8 @@ class SNA_OT_New_Image(bpy.types.Operator):
         color.enabled = self.generated_type != 'PIXEL_GRID'   # the grid has its own colors
         color.prop(self, "color", text="")
         right.prop(self, "generated_type", text="")
-        # bottom: Alpha, then 32-bit Float to its right
-        flags = layout.row()
+        # below them, on the right: Alpha, then 32-bit Float
+        flags = right.row()
         flags.prop(self, "alpha")
         flags.prop(self, "float_buffer")
 
