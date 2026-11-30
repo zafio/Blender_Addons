@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 44),
+    "version": (0, 9, 45),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -2092,9 +2092,11 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
         sizes.append((w, h))
     gkeys = _pack_groups([islands[g[0]] for g in groups], opt)
     obstacles = getattr(opt, "obstacles", None)
-    if obstacles:
-        # fit round the islands that stay: their pixels are taken. Packed upside down like the
-        # rest (top left first), shapes rather than boxes, no 90 degree turns
+    res = None
+    if obstacles or getattr(opt, "pack_shapes", False):
+        # shapes rather than boxes (like Pixel Perfect's own packing, so its layouts pack
+        # again), and round the islands that stay when fitting in. Packed upside down like the
+        # rest (top left first), no 90 degree turns
         import numpy as np
         arrs = []
         for g, (mx, my), (w, h) in zip(groups, boxes, sizes):
@@ -2107,27 +2109,27 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
             if not a.any():
                 a[:, :] = True
             arrs.append(a)
-        ob = {(i, H - 1 - j) for i, j in obstacles}
+        ob = {(i, H - 1 - j) for i, j in obstacles} if obstacles else None
         got = None
-        if gkeys:
-            got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False, obstacles=ob, groups=gkeys)
-        if got is None:
-            got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False, obstacles=ob)
-        res = None if got is None else [(x, H - y - h, False) for (x, y, _), (w, h) in zip(got, sizes)]
-    else:
-        res = None
-        if gkeys:
-            res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate, gkeys)
-        if res is None:
-            res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate)
-        if res is not None:
-            # top left corner first (boxes: no mirroring needed)
-            res = [(x, H - y - (w if rot else h), rot) for (x, y, rot), (w, h) in zip(res, sizes)]
+        for gk in ((gkeys, None) if gkeys else (None,)):
+            got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False, obstacles=ob, groups=gk)
+            if got is not None:
+                break
+        if got is not None:
+            res = [(x, H - y - h, False) for (x, y, _), (w, h) in zip(got, sizes)]
+    if res is None and not obstacles:
+        for gk in ((gkeys, None) if gkeys else (None,)):
+            res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate, gk)
+            if res is not None:
+                # top left corner first (boxes: no mirroring needed)
+                res = [(x, H - y - (w if rot else h), rot) for (x, y, rot), (w, h) in zip(res, sizes)]
+                break
     if res is None:
         if obstacles:
             return ("The selected islands don't fit in the free space: the other islands take %d%% "
                     "of the %d x %d texture" % (round(100.0 * len(obstacles) / (W * H)), W, H)), None, masks
-        return "Islands don't fit in %d x %d at their current size" % (W, H), None, masks
+        return ("Islands don't fit in %d x %d at their current size. Scale them down, or use "
+                "Pixel Perfect / Auto Unwrap, which pick the density" % (W, H)), None, masks
     moves = []
     for g, (mx, my), (w, h), (x, y, rot) in zip(groups, boxes, sizes, res):
         for k in g:
