@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 23),
+    "version": (0, 0, 24),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1737,6 +1737,46 @@ class SNA_MT_No_Material_Choice(bpy.types.Menu):
         op.no_material = 'MATERIAL'
 
 
+class SNA_OT_Add_Image_Node(bpy.types.Operator):
+    bl_idname = "sna.add_image_node"
+    bl_label = "Add as Node"
+    bl_description = ("Add this image as an Image Texture node to the active object's material "
+                      "(doesn't change what you paint on or the wiring)")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and obj.active_material is not None
+
+    def execute(self, context):
+        image = bpy.data.images.get(self.image_name)
+        if image is None:
+            self.report({'WARNING'}, f"Image '{self.image_name}' not found")
+            return {'CANCELLED'}
+        mat = context.active_object.active_material
+        node, new = ensure_image_node(mat, image)
+        for n in mat.node_tree.nodes:
+            n.select = n == node              # selected (not made active: the paint slot stays)
+        for data in (mat.node_tree, mat):
+            try:
+                data.update_tag()
+            except Exception:
+                pass
+        for window in context.window_manager.windows:
+            if window.screen is not None:
+                for area in window.screen.areas:
+                    if area.type == 'NODE_EDITOR':
+                        area.tag_redraw()
+        if new:
+            self.report({'INFO'}, f"Added '{image.name}' to {mat.name}")
+        else:
+            self.report({'INFO'}, f"'{image.name}' is already a node in {mat.name} (selected it)")
+        return {'FINISHED'}
+
+
 class SNA_OT_Delete_Image(bpy.types.Operator):
     bl_idname = "sna.delete_image"
     bl_label = "Delete Image"
@@ -1809,6 +1849,8 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                     row = col.row(align=True)
                     op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
                                       depress=(img == current))
+                    op.image_name = img.name
+                    op = row.operator("sna.add_image_node", text="", icon='NODETREE')
                     op.image_name = img.name
                     row.prop(img, "use_fake_user", text="",
                              icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
@@ -1980,6 +2022,7 @@ def register():
     bpy.utils.register_class(SNA_OT_Brush_Settings_Popup)
     bpy.utils.register_class(SNA_OT_Call_Paint_Popup)
     bpy.utils.register_class(SNA_OT_Pick_Image)
+    bpy.utils.register_class(SNA_OT_Add_Image_Node)
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Image_List_Popup)
     bpy.utils.register_class(SNA_MT_No_Material_Choice)
@@ -2018,6 +2061,7 @@ def unregister():
     bpy.utils.unregister_class(SNA_MT_No_Material_Choice)
     bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
+    bpy.utils.unregister_class(SNA_OT_Add_Image_Node)
     bpy.utils.unregister_class(SNA_OT_Pick_Image)
     bpy.utils.unregister_class(SNA_OT_Call_Paint_Popup)
     bpy.utils.unregister_class(SNA_OT_Brush_Settings_Popup)
