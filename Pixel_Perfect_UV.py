@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 46),
+    "version": (0, 9, 47),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -2015,14 +2015,21 @@ def _point_in_poly(x, y, poly):
     return inside
 
 
-def pixel_mask(isl, coords, W, H):
-    """Pixels (i, j) whose centre lies inside one of the island's faces (coords in px)."""
+def pixel_mask(isl, coords, W, H, clip=True):
+    """Pixels (i, j) whose centre lies inside one of the island's faces (coords in px). clip:
+    only the texture's own pixels (False: wherever the island is - for packing, so islands
+    outside the texture keep their whole shape and don't pile up on its border)."""
     cells = set()
+    if not clip:
+        W = H = 1 << 30
+        lo = -(1 << 30)
+    else:
+        lo = 0
     for f in isl.faces:
         poly = [coords[v] for v in f]
-        x0 = max(0, math.floor(min(p[0] for p in poly)))
+        x0 = max(lo, math.floor(min(p[0] for p in poly)))
         x1 = min(W - 1, math.ceil(max(p[0] for p in poly)))
-        y0 = max(0, math.floor(min(p[1] for p in poly)))
+        y0 = max(lo, math.floor(min(p[1] for p in poly)))
         y1 = min(H - 1, math.ceil(max(p[1] for p in poly)))
         for j in range(y0, y1 + 1):
             for i in range(x0, x1 + 1):
@@ -2030,7 +2037,7 @@ def pixel_mask(isl, coords, W, H):
                     cells.add((i, j))
     if not cells:  # sliver: take the pixels its vertices touch
         for x, y in coords:
-            i, j = min(max(int(math.floor(x)), 0), W - 1), min(max(int(math.floor(y)), 0), H - 1)
+            i, j = min(max(int(math.floor(x)), lo), W - 1), min(max(int(math.floor(y)), lo), H - 1)
             cells.add((i, j))
     return cells
 
@@ -2079,7 +2086,7 @@ class PackMove:
 def run_pack_only(islands, W, H, opt, keep_overlaps=True):
     """Packs the islands at their current size (whole-pixel moves / 90 degree turns only).
     Returns (error, moves, masks)."""
-    masks = [pixel_mask(isl, isl.uv, W, H) for isl in islands]
+    masks = [pixel_mask(isl, isl.uv, W, H, clip=False) for isl in islands]
     groups = group_overlapping(islands, masks) if keep_overlaps else [[k] for k in range(len(islands))]
     boxes, sizes = [], []
     for g in groups:
@@ -4677,8 +4684,9 @@ if bpy is not None:
         last_size: StringProperty(default="", options={'HIDDEN'})
         unwrap_scope: EnumProperty(
             name="Unwrap", items=[
-                ('ALL', "All", "Auto Unwrap and the Pixel Perfect buttons act on every face of the "
-                               "objects in Edit Mode (shown in the UV Editor), whatever is selected"),
+                ('ALL', "All", "Auto Unwrap redoes every face of the objects in Edit Mode. The Pixel "
+                               "Perfect buttons act on the UV-selected islands when only some are "
+                               "selected, else on every face shown"),
                 ('SELECTED', "Selection", "Auto Unwrap and the Pixel Perfect buttons act on the mesh-selected faces (of every object in Edit "
                                           "Mode), from any editor: same density as the other UVs, "
                                           "packed into the free space round them"),
@@ -4791,7 +4799,28 @@ if bpy is not None:
             rule_before, all_before = _UV_RULE[0], _IGNORE_SELECTION[0]
             try:
                 if scope == 'ALL':
-                    _IGNORE_SELECTION[0] = True
+                    # All: the UV-selected islands when only some are (UV sync off; the mesh
+                    # selection with sync on), from any editor - else every face shown
+                    rule = uv_sync_off(context)
+                    some = every = False
+                    for o in edit_objects(context):
+                        bm = edit_bm(o.data)
+                        uvl = bm.loops.layers.uv.active
+                        if uvl is None:
+                            continue
+                        _UV_RULE[0] = rule
+                        for f in bm.faces:
+                            if not face_shown(context, f, rule):
+                                continue
+                            if face_selected(context, f, uvl, rule):
+                                some = True
+                            else:
+                                every = True    # (a shown face left out)
+                    if some and every:
+                        _UV_RULE[0] = rule
+                    else:
+                        _UV_RULE[0] = rule_before
+                        _IGNORE_SELECTION[0] = True
                 else:
                     _UV_RULE[0] = scope == 'UV_SELECTED' and uv_sync_off(context)
                     if not any(face_selected(context, f, bm.loops.layers.uv.active)
