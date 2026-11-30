@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 25),
+    "version": (0, 0, 26),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1399,6 +1399,7 @@ IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
 NO_MATERIAL_MENU_ID = "SNA_MT_No_Material_Choice"
 _pending_pick = {"image": ""}   # image waiting for the Single Image / Material answer
 _list_origin = {"xy": None}     # where the image list opened (its top): the question opens there
+_list_tab = {"tab": 'IMAGES'}   # 'IMAGES' or 'MATERIALS', kept for the session
 
 
 def _image_editor(context):
@@ -1773,6 +1774,138 @@ class SNA_OT_Delete_Image(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def assign_material(context, mat):
+    """Put `mat` in the active slot of the active object and every other selected mesh object
+    (a slot is added when the object has none). Returns the number of objects changed."""
+    objs = paint_target_objects(context)
+    old = current_image(context) if picks_affect_objects(context) else None
+    for obj in objs:
+        if len(obj.material_slots) == 0:
+            obj.data.materials.append(mat)
+        else:
+            obj.active_material = mat
+    image = active_material_image(_paint_obj(context))
+    refresh_after_pick(context, [mat], objs, image)
+    if image is not None:
+        sync_image_editors(context, old, image)
+    return len(objs)
+
+
+class SNA_OT_Pick_Material(bpy.types.Operator):
+    bl_idname = "sna.pick_material"
+    bl_label = "Assign Material"
+    bl_description = "Assign this material to the active slot of the selected objects"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return bool(paint_target_objects(context))
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            self.report({'WARNING'}, f"Material '{self.material_name}' not found")
+            return {'CANCELLED'}
+        n = assign_material(context, mat)
+        self.report({'INFO'}, f"{mat.name} assigned to {n} object(s)")
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        result = self.execute(context)
+        if 'FINISHED' in result and context.window:
+            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        return result
+
+
+class SNA_OT_New_Material(bpy.types.Operator):
+    bl_idname = "sna.new_material"
+    bl_label = "New Material"
+    bl_description = "New material, assigned to the active slot of the selected objects"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(paint_target_objects(context))
+
+    def execute(self, context):
+        mat = bpy.data.materials.new(name="Material")
+        if hasattr(mat, "use_nodes"):
+            mat.use_nodes = True
+        n = assign_material(context, mat)
+        self.report({'INFO'}, f"{mat.name} created and assigned to {n} object(s)")
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        result = self.execute(context)
+        if 'FINISHED' in result and context.window:
+            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        return result
+
+
+class SNA_OT_Delete_Material(bpy.types.Operator):
+    bl_idname = "sna.delete_material"
+    bl_label = "Delete Material"
+    bl_description = "Delete this material from the file (it's removed from every object using it)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            return {'CANCELLED'}
+        users = mat.users - (1 if mat.use_fake_user else 0)
+        message = f"Delete '{mat.name}'?" + (f" It's used {users} time(s)." if users else "")
+        wm = context.window_manager
+        try:
+            return wm.invoke_confirm(self, event, title="Delete Material", message=message,
+                                     confirm_text="Delete", icon='WARNING')
+        except TypeError:       # older signature without title / message
+            return wm.invoke_confirm(self, event)
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            self.report({'WARNING'}, f"Material '{self.material_name}' not found")
+            return {'CANCELLED'}
+        name = mat.name
+        bpy.data.materials.remove(mat)
+        for window in context.window_manager.windows:
+            if window.screen is not None:
+                for area in window.screen.areas:
+                    area.tag_redraw()
+        self.report({'INFO'}, f"Deleted {name}")
+        return {'FINISHED'}
+
+
+class SNA_OT_List_Tab(bpy.types.Operator):
+    """Switch the Shift+Tab list between Images and Materials (closes and reopens it in place)"""
+    bl_idname = "sna.list_tab"
+    bl_label = "List Tab"
+    bl_options = {'INTERNAL'}
+
+    tab: bpy.props.EnumProperty(items=[('IMAGES', "Images", ""), ('MATERIALS', "Materials", "")],
+                                options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        if _list_tab["tab"] == self.tab:
+            return {'CANCELLED'}
+        _list_tab["tab"] = self.tab
+        window, area, region = context.window, context.area, context.region
+        if window is None:
+            return {'CANCELLED'}
+
+        def reopen():
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
+        # back to where the list opened, so it reopens in the same place
+        x, y = _list_origin["xy"] or (event.mouse_x, event.mouse_y)
+        close_popup_by_cursor(window, x, y, then=reopen)
+        return {'FINISHED'}
+
+
 class SNA_OT_Image_List_Popup(bpy.types.Operator):
     """All images, with fake user / delete per image and New / Open at the top"""
     bl_idname = "sna.image_list_popup"
@@ -1789,34 +1922,62 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
     def draw(self, context):
         layout = self.layout
         try:
+            tab = _list_tab["tab"]
             header = layout.row()
-            header.label(text="Images", icon='IMAGE_DATA')
+            tabs = header.row(align=True)
+            for key, label, icon in (('IMAGES', "Images", 'IMAGE_DATA'), ('MATERIALS', "Materials", 'MATERIAL')):
+                op = tabs.operator("sna.list_tab", text=label, icon=icon, depress=(tab == key))
+                op.tab = key
             buttons = header.row(align=True)
             buttons.alignment = 'RIGHT'
-            buttons.operator("image.new", text="", icon='ADD')
-            buttons.operator("image.open", text="", icon='FILE_FOLDER')
-
-            images = browse_images()
-            if not images:
-                layout.label(text="No images", icon='INFO')
+            if tab == 'MATERIALS':
+                buttons.operator("sna.new_material", text="", icon='ADD')
+                self.draw_materials(context, layout)
             else:
-                space = _image_editor(context)
-                current = space.image if space is not None else current_image(context)
-                col = layout.column(align=True)
-                for img in images:
-                    row = col.row(align=True)
-                    op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
-                                      depress=(img == current))
-                    op.image_name = img.name
-                    op = row.operator("sna.add_image_node", text="", icon='NODETREE')
-                    op.image_name = img.name
-                    row.prop(img, "use_fake_user", text="",
-                             icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
-                    op = row.operator("sna.delete_image", text="", icon='X')
-                    op.image_name = img.name
-            layout.label(text="Shift+Q: swap last two picks")
+                buttons.operator("image.new", text="", icon='ADD')
+                buttons.operator("image.open", text="", icon='FILE_FOLDER')
+                self.draw_images(context, layout)
         except Exception as exc:
             print(str(exc) + " | Error in Images popup")
+
+    def draw_images(self, context, layout):
+        images = browse_images()
+        if not images:
+            layout.label(text="No images", icon='INFO')
+        else:
+            space = _image_editor(context)
+            current = space.image if space is not None else current_image(context)
+            col = layout.column(align=True)
+            for img in images:
+                row = col.row(align=True)
+                op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
+                                  depress=(img == current))
+                op.image_name = img.name
+                op = row.operator("sna.add_image_node", text="", icon='NODETREE')
+                op.image_name = img.name
+                row.prop(img, "use_fake_user", text="",
+                         icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
+                op = row.operator("sna.delete_image", text="", icon='X')
+                op.image_name = img.name
+        layout.label(text="Shift+Q: swap last two picks")
+
+    def draw_materials(self, context, layout):
+        mats = [m for m in bpy.data.materials if not getattr(m, "is_grease_pencil", False)]
+        if not mats:
+            layout.label(text="No materials", icon='INFO')
+            return
+        obj = _paint_obj(context)
+        current = obj.active_material if obj is not None else None
+        col = layout.column(align=True)
+        for mat in mats:
+            row = col.row(align=True)
+            op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
+                              depress=(mat == current))
+            op.material_name = mat.name
+            row.prop(mat, "use_fake_user", text="",
+                     icon='FAKE_USER_ON' if mat.use_fake_user else 'FAKE_USER_OFF')
+            op = row.operator("sna.delete_material", text="", icon='X')
+            op.material_name = mat.name
 
 
 class SNA_OT_Texture_List(bpy.types.Operator):
@@ -1984,6 +2145,10 @@ def register():
     bpy.utils.register_class(SNA_OT_Pick_Image)
     bpy.utils.register_class(SNA_OT_Add_Image_Node)
     bpy.utils.register_class(SNA_OT_Delete_Image)
+    bpy.utils.register_class(SNA_OT_Pick_Material)
+    bpy.utils.register_class(SNA_OT_New_Material)
+    bpy.utils.register_class(SNA_OT_Delete_Material)
+    bpy.utils.register_class(SNA_OT_List_Tab)
     bpy.utils.register_class(SNA_OT_Image_List_Popup)
     bpy.utils.register_class(SNA_MT_No_Material_Choice)
     bpy.utils.register_class(SNA_OT_Texture_List)
@@ -2020,6 +2185,10 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Texture_List)
     bpy.utils.unregister_class(SNA_MT_No_Material_Choice)
     bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
+    bpy.utils.unregister_class(SNA_OT_List_Tab)
+    bpy.utils.unregister_class(SNA_OT_Delete_Material)
+    bpy.utils.unregister_class(SNA_OT_New_Material)
+    bpy.utils.unregister_class(SNA_OT_Pick_Material)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
     bpy.utils.unregister_class(SNA_OT_Add_Image_Node)
     bpy.utils.unregister_class(SNA_OT_Pick_Image)
