@@ -141,7 +141,7 @@ def _gather(context):
 
 
 def _texture_px(context):
-    """Texture size in pixels: the UV Editor's image, else Pixel Perfect UV's custom size (when
+    """Texture size in pixels: the UV Editor's image, else Pixeluv's custom size (when
     that add-on is enabled), else Blender's 256 x 256 default."""
     img = getattr(context.space_data, "image", None)
     if img is not None and img.size[0] > 0 and img.size[1] > 0:
@@ -157,7 +157,7 @@ def _texture_px(context):
 
 def _texel_density(tris):
     """(px/unit overall, along U, along V) of [((p0, p1, p2) 3D, (q0, q1, q2) UV px)], 3D-area
-    weighted; None if nothing has area. Same measure as Pixel Perfect UV's readout."""
+    weighted; None if nothing has area. Same measure as Pixeluv's readout."""
     a3 = a2 = su = sv = w = 0.0
     for (p0, p1, p2), (q0, q1, q2) in tris:
         e1 = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
@@ -267,7 +267,7 @@ def _mirror_uvs(objs, pivot, axis):
 
 
 def _texture_api():
-    """Pixel Perfect UV's texture session, when that add-on is enabled (optional)."""
+    """Pixeluv's texture session, when that add-on is enabled (optional)."""
     # Only look at real module globals: some modules (bpy.ops submodules) answer any
     # attribute name with an operator proxy, so getattr() can't be trusted here.
     for mod in list(sys.modules.values()):
@@ -572,7 +572,7 @@ class UV_OT_vertex_pivot_rotate(_PivotTransform, bpy.types.Operator):
         px, py = self._pivot_region()
         self.prev_vec = (self.mouse[0] - px, self.mouse[1] - py)
         self.status_text = ("Rotate  |  Mouse / type value: angle  |  Ctrl: snap  |  "
-                            "Alt: snap 90° (the texture follows with Pixel Perfect UV's Preserve Texture)  |  "
+                            "Alt: snap 90° (the texture follows with Pixeluv's Preserve Texture)  |  "
                             "Shift: precision  |  LMB/Enter: confirm  |  Esc/RMB: cancel")
 
     # -- mouse -> angle (incremental, wraps past 180° like Blender) ---------

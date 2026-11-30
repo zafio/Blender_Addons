@@ -31,12 +31,12 @@ Makes pixel-art texturing quicker: no more trips to the Shader Editor to set Ima
 ####UV VERTEX PIVOT TRANSFORM
 Rotates, mirrors and scales the UV selection using the closest vertex below the cursor as pivot (UV Editor). Works like Blender's own transforms: type a value, hold Ctrl to snap the angle, Alt to snap to 90º, Shift for precision.
 
-Scale (<): press T while scaling and type a texel density (px/unit) to scale the selection to exactly that density (with X / Y: along that axis). The header shows the live texel density while scaling. The texture size comes from the UV Editor's image (or Pixel Perfect UV's custom size).
+Scale (<): press T while scaling and type a texel density (px/unit) to scale the selection to exactly that density (with X / Y: along that axis). The header shows the live texel density while scaling. The texture size comes from the UV Editor's image (or Pixeluv's custom size).
 
 - CTRL+R = Rotate around the nearest vertex
 - CTRL+X = Mirror around the nearest vertex (X again switches to Y axis, again turns mirror off)
 - < = Scale from the nearest vertex (X / Y to constrain the axis, Ctrl snaps in whole texture pixels, or 0.1 steps without a texture)
-- With Pixel Perfect UV's Preserve Texture on, 90º rotations and mirrors carry the painted pixels along (and Ctrl+Z undoes them)
+- With Pixeluv's Preserve Texture on, 90º rotations and mirrors carry the painted pixels along (and Ctrl+Z undoes them)
 - Enter & LMB = Accept
 - Esc & RMB = Cancel
 
@@ -50,15 +50,15 @@ Selects overlapped (stacked / mirrored) UV elements together (UV Editor). Press 
 - SHIFT+1 / 2 / 3 / 4 or SHIFT+W = Toggles a wire display: stacked faces pale green, overlapping faces mauve (colors and line width in the panel)
 - N panel > Overlap tab: on/off button, tolerance, and "Keep On When Changing Mode"
 
-####PIXEL PERFECT UV
-Lays UV islands out on the texture's pixel grid for low poly / pixel art characters (UV Editor or 3D View in Edit Mode > Sidebar > Pixel UV, also in the UV menus). Works on the selected faces (all faces if none are selected) of every object in Edit Mode, packed together.
+####PIXELUV
+Lays UV islands out on the texture's pixel grid for low poly / pixel art characters (UV Editor or 3D View in Edit Mode > Sidebar > Pixeluv, also in the UV menus). Works on the selected faces (all faces if none are selected) of every object in Edit Mode, packed together.
 
-- Auto Unwrap Character = Auto Seams + unwrap + Character Density Preset + Pixel Perfect UV, in one click
-- The Pixel Perfect buttons act on the selection: in the UV Editor with sync off the UV-selected islands, elsewhere the mesh-selected faces (nothing selected: everything shown). When only part of the layout is selected, Pixel Perfect UV gives it the density of the other UVs and Pack fits it in at its size, both into the free space round the rest - nothing else moves or gets overlapped. Only UVs the UV Editor shows count as the rest (with sync off, faces that aren't mesh-selected are left out); if there's no room, the message says how much of the texture the rest takes. Pack with Preserve Texture still packs everything
+- Auto Unwrap Character = Auto Seams + unwrap + Character Density Preset + Pixel Perfect, in one click
+- The Pixel Perfect buttons act on the selection: in the UV Editor with sync off the UV-selected islands, elsewhere the mesh-selected faces (nothing selected: everything shown). When only part of the layout is selected, Pixel Perfect gives it the density of the other UVs and Pack fits it in at its size, both into the free space round the rest - nothing else moves or gets overlapped. Only UVs the UV Editor shows count as the rest (with sync off, faces that aren't mesh-selected are left out); if there's no room, the message says how much of the texture the rest takes. Pack with Preserve Texture still packs everything
 - All / Selection / UV Selection (under Auto Unwrap Character, also used by the Pixel Perfect, Straighten, Snap, Pack and Stack Mirrored buttons. On All, Auto Unwrap redoes everything, and the buttons act on the UV-selected islands when only some are selected, else on everything): Selection redoes only the mesh-selected faces, UV Selection only the UV-selected islands (UV sync off; with sync on both are the same) - from any editor, the 3D Viewport included, of every object in Edit Mode: seams only inside the selection, parts judged on the whole character, the density of the other UVs, packed into the free space round them (nothing else moves). If the texture is full it fits them at a little less density and says how much
 - Seams: Mine Only (default) = Auto Unwrap uses only the seams you marked: no Auto Seams, straight to unwrap, density and Pixel Perfect
 - Auto Seams: marks seams like a hand unwrap. Learned from hand-unwrapped characters (a small model predicts which edges an artist would cut), then every island is made a flat piece (tubes opened, closed parts cut on the most hidden side) and everything is mirrored left / right. The face is kept in one piece (forehead, mouth, chin; the nose too unless it comes apart cleanly) and never cut down the middle, so it is never split and stacked. Per object Seam Type: Auto, Organic (body), Hard Surface (props: cut the creases) or Tube (rope, cable). "Keep My Seams" builds around seams you marked. Rules mode uses crease angles instead of the model
-- Pixel Perfect UV = Straighten + Density + Snap + Pack in one click (or run Straighten / Snap / Pack on their own)
+- Pixel Perfect = Straighten + Density + Snap + Pack in one click (or run Straighten / Snap / Pack on their own)
 - Orient Up: islands are turned so the model's up points up in the UV (straight grids in 90º steps, free-form islands by the exact angle, islands crossing the centre line with it exactly vertical); islands lying flat (top of the head, soles) get the front pointing up
 - Snap: Bounds (default: only the island's outer edges go on pixel lines, the inside keeps its shape) or All Vertices
 - Straighten: quad-grid islands (limbs, torso strips...) become perfect rectangles, sized from the real 3D edge lengths. Only applied when the stretch stays under "Max Distortion %" (default 25%); other islands keep their unwrap and are just rotated to sit straight. Islands mixing quads and triangles / n-gons (hands, caps...) and quad islands with a pole get their clean grid part straightened and pinned, and Blender's unwrap fits the rest around it (idea from noio's [Pixel-Unwrapper](https://github.com/noio/Pixel-Unwrapper))

@@ -1,7 +1,7 @@
 bl_info = {
-    "name": "Pixel Perfect UV",
+    "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 48),
+    "version": (0, 9, 49),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4619,14 +4619,14 @@ if bpy is not None:
         try:
             _undo_texture()
         except Exception as exc:  # never break Blender's own undo
-            print("Pixel Perfect UV: texture undo failed:", exc)
+            print("Pixeluv: texture undo failed:", exc)
 
     @bpy.app.handlers.persistent
     def _on_redo(*_args):
         try:
             _redo_texture()
         except Exception as exc:
-            print("Pixel Perfect UV: texture redo failed:", exc)
+            print("Pixeluv: texture redo failed:", exc)
 
     def _undo_texture():
         applied = [k for k, e in enumerate(HISTORY) if e.applied]
@@ -4771,7 +4771,7 @@ if bpy is not None:
         try:
             checker_follow_size(context)
         except Exception as exc:
-            print("Pixel Perfect UV: checker update failed:", exc)
+            print("Pixeluv: checker update failed:", exc)
 
     def _double_or_halve(s, key):
         """Texture size arrows: one step up from the last value doubles it, one step down halves
@@ -4966,7 +4966,7 @@ if bpy is not None:
 
     class UV_OT_pixel_perfect(bpy.types.Operator):
         bl_idname = "uv.pixel_perfect"
-        bl_label = "Pixel Perfect UV"
+        bl_label = "Pixel Perfect"
         bl_description = "Straighten, scale, snap to pixels and pack the selected UV islands"
         bl_options = {'REGISTER', 'UNDO'}
 
@@ -6398,7 +6398,7 @@ if bpy is not None:
         bl_idname = "uv.pixel_auto_unwrap"
         bl_label = "Auto Unwrap Character"
         bl_description = ("Auto Seams (or your own seams, with Seams: Mine Only), unwrap, Character "
-                          "Density Preset, then Pixel Perfect UV (straighten, mirror stacking, "
+                          "Density Preset, then Pixel Perfect (straighten, mirror stacking, "
                           "snapping, packing) on every edited object")
         bl_options = {'REGISTER', 'UNDO'}
 
@@ -6768,8 +6768,8 @@ if bpy is not None:
     class IMAGE_PT_pixel_perfect_uv(bpy.types.Panel):
         bl_space_type = 'IMAGE_EDITOR'
         bl_region_type = 'UI'
-        bl_category = "Pixel UV"
-        bl_label = "Pixel Perfect UV"
+        bl_category = "Pixeluv"
+        bl_label = "Pixeluv"
 
         @classmethod
         def poll(cls, context):
@@ -6781,8 +6781,8 @@ if bpy is not None:
     class VIEW3D_PT_pixel_perfect_uv(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "Pixel UV"
-        bl_label = "Pixel Perfect UV"
+        bl_category = "Pixeluv"
+        bl_label = "Pixeluv"
 
         @classmethod
         def poll(cls, context):
