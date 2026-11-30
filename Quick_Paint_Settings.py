@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 24),
+    "version": (0, 0, 25),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1009,8 +1009,8 @@ def stop_size_watch():
 
 ###############   PAINT TEXTURE SWITCHER (Shift+Q swap; the Shift+Tab list is under IMAGE LIST)
 NON_PAINT_IMAGE_TYPES = {'RENDER_RESULT', 'COMPOSITING'}
-TEX_HISTORY_SIZE = 2
-_tex_history = []   # textures picked from the list: (material name or "", image name), newest last
+PICK_HISTORY_SIZE = 2
+_pick_history = []  # names of the images picked in the Shift+Tab list (and by Shift+Q), newest last
 
 
 def _paint_obj(context):
@@ -1066,69 +1066,11 @@ def sync_image_editors(context, old_image, image):
             area.tag_redraw()
 
 
-def set_paint_texture(context, mat_index, image):
-    """Make `image` the paint target. Returns False if it can't be painted on here."""
-    if image is None:
-        return False
-    old_image = current_paint_texture(context)[1]
-    if mat_index >= 0 and _uses_material_slots(context):
-        obj = _paint_obj(context)
-        if mat_index >= len(obj.material_slots):
-            return False
-        mat = obj.material_slots[mat_index].material
-        if mat is None:
-            return False
-        images = list(mat.texture_paint_images)
-        if image not in images:
-            return False
-        obj.active_material_index = mat_index
-        mat.paint_active_slot = images.index(image)
-        if mat.node_tree:
-            for node in mat.node_tree.nodes:
-                if node.type == 'TEX_IMAGE' and node.image == image:
-                    mat.node_tree.nodes.active = node
-                    break
-    elif context.mode == 'PAINT_TEXTURE':
-        context.scene.tool_settings.image_paint.canvas = image
-    sync_image_editors(context, old_image, image)
-    if context.screen:
-        for area in context.screen.areas:
-            area.tag_redraw()
-    return True
-
-
-def _history_key(context, mat_index, image):
-    mat_name = ""
-    if mat_index >= 0:
-        mat = _paint_obj(context).material_slots[mat_index].material
-        mat_name = mat.name if mat else ""
-    return (mat_name, image.name)
-
-
-def remember_paint_texture(context, mat_index, image):
-    key = _history_key(context, mat_index, image)
-    if key in _tex_history:
-        _tex_history.remove(key)
-    _tex_history.append(key)
-    del _tex_history[:-TEX_HISTORY_SIZE]
-
-
-def _resolve_history(context, key):
-    """(material_index, image) for a history entry, or None if it can't be used here."""
-    mat_name, img_name = key
-    image = bpy.data.images.get(img_name)
-    if image is None:
-        return None
-    material_mode = _uses_material_slots(context)
-    if not mat_name:
-        return None if material_mode else (-1, image)
-    if not material_mode:
-        return None
-    for i, slot in enumerate(_paint_obj(context).material_slots):
-        mat = slot.material
-        if mat is not None and mat.name == mat_name and image in list(mat.texture_paint_images):
-            return (i, image)
-    return None
+def remember_image(image):
+    if image.name in _pick_history:
+        _pick_history.remove(image.name)
+    _pick_history.append(image.name)
+    del _pick_history[:-PICK_HISTORY_SIZE]
 
 
 def selected_texture_nodes_images(context):
@@ -1148,39 +1090,38 @@ def selected_texture_nodes_images(context):
 
 class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
     bl_idname = "sna.swap_paint_texture"
-    bl_label = "Swap Paint Texture"
-    bl_description = ("Switch between the last two textures picked in the Shift+Tab list. "
-                      "Without two picks, cycle the selected Image Texture nodes of the active material")
-    bl_options = {'REGISTER'}
+    bl_label = "Swap Image"
+    bl_description = ("Switch between the last two images picked in the Shift+Tab list (same effect as "
+                      "picking it again). Without two picks, cycle the selected Image Texture nodes "
+                      "of the active material")
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
-        return is_texture_paint(context)
+        return picks_affect_objects(context) or _image_editor(context) is not None
 
     def execute(self, context):
-        cur = current_paint_texture(context)
-        hist = [r for r in (_resolve_history(context, k) for k in _tex_history) if r is not None]
-
-        if len(hist) == TEX_HISTORY_SIZE:
+        cur = current_image(context)
+        hist = [img for img in (bpy.data.images.get(n) for n in _pick_history) if img is not None]
+        from_history = len(hist) == PICK_HISTORY_SIZE
+        if from_history:
             older, newer = hist
             target = older if cur == newer else newer
-            if set_paint_texture(context, *target):
-                remember_paint_texture(context, *target)
-                self.report({'INFO'}, f"Painting on {target[1].name}")
-                return {'FINISHED'}
-
-        images = selected_texture_nodes_images(context)
-        if not images:
-            self.report({'INFO'}, "Pick two textures with Shift+Tab, or select Image Texture "
-                                  "nodes in the Shader Editor")
+        else:
+            images = selected_texture_nodes_images(context)
+            if not images:
+                self.report({'INFO'}, "Pick two images with Shift+Tab, or select Image Texture "
+                                      "nodes in the Shader Editor")
+                return {'CANCELLED'}
+            k = images.index(cur) + 1 if cur in images else 0
+            target = images[k % len(images)]
+        status, notes = apply_image(context, target)
+        if status == 'ASK':
+            self.report({'INFO'}, "Selected object has no material: pick the image with Shift+Tab first")
             return {'CANCELLED'}
-        k = images.index(cur[1]) + 1 if cur[1] in images else 0
-        image = images[k % len(images)]
-        mat_index = _paint_obj(context).active_material_index if _uses_material_slots(context) else -1
-        if not set_paint_texture(context, mat_index, image):
-            self.report({'WARNING'}, f"Can't paint on '{image.name}' here")
-            return {'CANCELLED'}
-        self.report({'INFO'}, f"Painting on {image.name}")
+        if from_history:
+            remember_image(target)
+        self.report({'INFO'}, f"{target.name}" + (": " + "; ".join(notes) if notes else ""))
         return {'FINISHED'}
 
 
@@ -1621,6 +1562,74 @@ def refresh_after_pick(context, mats, objs, image):
                 area.tag_redraw()
 
 
+def uses_material_behaviour(context):
+    """Object Mode always works on materials; Texture Paint follows the Texture Slots mode."""
+    return context.mode == 'OBJECT' or context.scene.tool_settings.image_paint.mode == 'MATERIAL'
+
+
+def current_image(context):
+    """The image a pick would replace: Image Editor image, painted image, or the active image
+    node of the active object's material."""
+    space = _image_editor(context)
+    if not picks_affect_objects(context):
+        return space.image if space is not None else None
+    if uses_material_behaviour(context):
+        return active_material_image(_paint_obj(context))
+    return context.scene.tool_settings.image_paint.canvas
+
+
+def apply_image(context, image, no_material='ASK'):
+    """What picking `image` does here. Returns ('ASK', []) when objects have no material and
+    no_material is 'ASK', else ('DONE', notes)."""
+    notes = []
+    space = _image_editor(context)
+    if picks_affect_objects(context):
+        ip = context.scene.tool_settings.image_paint
+        old = current_image(context)
+        if old is None and space is not None:
+            old = space.image
+        objs = paint_target_objects(context)
+        material = uses_material_behaviour(context)
+        if material:
+            missing = [o for o in objs if not has_material(o)]
+            if missing and no_material == 'ASK':
+                return 'ASK', []
+            if missing and no_material == 'IMAGE':
+                ip.mode = 'IMAGE'
+                material = False
+            else:
+                for obj in missing:
+                    new_material_for(obj, image)
+        if not material:
+            ip.canvas = image
+        else:
+            added = unwired = 0
+            done, mats = set(), []
+            for obj in objs:
+                mat = obj.active_material
+                if mat is None or mat.name in done:
+                    continue
+                done.add(mat.name)
+                mats.append(mat)
+                node, new = ensure_image_node(mat, image)
+                added += new
+                if not wire_to_base_color(mat, node):
+                    unwired += 1
+                make_active_paint_node(mat, node)
+            refresh_after_pick(context, mats, objs, image)
+            if added:
+                notes.append(f"added an Image Texture node to {added} material(s)")
+            if unwired:
+                notes.append(f"{unwired} material(s) have no Principled BSDF to wire into")
+        sync_image_editors(context, old, image)
+    if space is not None:
+        show_in_image_editor(space, image)
+    if context.screen:
+        for area in context.screen.areas:
+            area.tag_redraw()
+    return 'DONE', notes
+
+
 class SNA_OT_Pick_Image(bpy.types.Operator):
     bl_idname = "sna.pick_image"
     bl_label = "Use Image"
@@ -1639,63 +1648,14 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
         if image is None:
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
-        if picks_affect_objects(context):
-            if not self._paint(context, image):
-                return {'CANCELLED'}
-        space = _image_editor(context)
-        if space is not None:
-            show_in_image_editor(space, image)
-        if context.screen:
-            for area in context.screen.areas:
-                area.tag_redraw()
+        status, notes = apply_image(context, image, self.no_material)
+        if status == 'ASK':
+            self._needs_choice = True
+            return {'CANCELLED'}
+        remember_image(image)
+        if notes:
+            self.report({'INFO'}, f"'{image.name}': " + "; ".join(notes))
         return {'FINISHED'}
-
-    def _paint(self, context, image):
-        ip = context.scene.tool_settings.image_paint
-        old = current_paint_texture(context)[1]
-        if old is None and ip.mode == 'MATERIAL':
-            old = active_material_image(_paint_obj(context))     # Object Mode
-        objs = paint_target_objects(context)
-        if ip.mode == 'MATERIAL':
-            missing = [o for o in objs if not has_material(o)]
-            if missing and self.no_material == 'ASK':
-                self._needs_choice = True
-                return False
-            if missing and self.no_material == 'IMAGE':
-                ip.mode = 'IMAGE'
-            else:
-                for obj in missing:
-                    new_material_for(obj, image)
-        if ip.mode != 'MATERIAL':
-            ip.canvas = image
-            remember_paint_texture(context, -1, image)
-        else:
-            added = unwired = 0
-            done, mats = set(), []
-            for obj in objs:
-                mat = obj.active_material
-                if mat is None or mat.name in done:
-                    continue
-                done.add(mat.name)
-                mats.append(mat)
-                node, new = ensure_image_node(mat, image)
-                added += new
-                if not wire_to_base_color(mat, node):
-                    unwired += 1
-                make_active_paint_node(mat, node)
-            refresh_after_pick(context, mats, objs, image)
-            active = _paint_obj(context)
-            if active is not None and active.active_material is not None:
-                remember_paint_texture(context, active.active_material_index, image)
-            notes = []
-            if added:
-                notes.append(f"added an Image Texture node to {added} material(s)")
-            if unwired:
-                notes.append(f"{unwired} material(s) have no Principled BSDF to wire into")
-            if notes:
-                self.report({'INFO'}, f"'{image.name}': " + "; ".join(notes))
-        sync_image_editors(context, old, image)
-        return True
 
     def invoke(self, context, event):
         result = self.execute(context)
@@ -1841,9 +1801,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 layout.label(text="No images", icon='INFO')
             else:
                 space = _image_editor(context)
-                current = space.image if space is not None else current_paint_texture(context)[1]
-                if current is None and space is None:
-                    current = active_material_image(_paint_obj(context))
+                current = space.image if space is not None else current_image(context)
                 col = layout.column(align=True)
                 for img in images:
                     row = col.row(align=True)
@@ -1921,6 +1879,8 @@ def register_keys_paint_textures():
     km = kc.keymaps.new(name="Object Mode", space_type="EMPTY")
     kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
     addon_keymaps['OB_TEXLIST'] = (km, kmi)
+    kmi = km.keymap_items.new("sna.swap_paint_texture", type="Q", value="PRESS", shift=True)
+    addon_keymaps['OB_TEXSWAP'] = (km, kmi)
     # UV Editor (edit mode) keymap is checked before "Image": Shift+Tab image list there too
     km = kc.keymaps.new(name="UV Editor", space_type="EMPTY")
     kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
@@ -2050,7 +2010,7 @@ def unregister():
             pass
     addon_keymaps.clear()
     stop_size_watch()
-    _tex_history.clear()
+    _pick_history.clear()
     _blend_history.clear()
     bpy.utils.unregister_class(SNA_MT_Blend_Mode_Pie)
     bpy.utils.unregister_class(SNA_OT_Reload_Paint_Image)
