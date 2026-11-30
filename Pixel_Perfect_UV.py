@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 45),
+    "version": (0, 9, 46),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4135,6 +4135,7 @@ if bpy is not None:
     _KEEP_BMESH = []
 
     _UV_RULE = [None]     # Auto Unwrap's Selection / UV Selection: forces the rule meanwhile
+    _IGNORE_SELECTION = [False]   # the switch on All: the buttons act on every face shown
 
     def uv_sync_off(context):
         ts = getattr(context, "tool_settings", None) or getattr(context.scene, "tool_settings", None)
@@ -4180,7 +4181,7 @@ if bpy is not None:
             bms.append((o, bm))
             _KEEP_BMESH.append(bm)
             uvl0 = bm.loops.layers.uv.active
-            if not all_faces and not any_sel and uvl0 is not None and \
+            if not all_faces and not any_sel and uvl0 is not None and not _IGNORE_SELECTION[0] and \
                     any(face_selected(context, f, uvl0, in_uv) for f in bm.faces):
                 any_sel = True
         recs = []
@@ -4676,11 +4677,12 @@ if bpy is not None:
         last_size: StringProperty(default="", options={'HIDDEN'})
         unwrap_scope: EnumProperty(
             name="Unwrap", items=[
-                ('ALL', "All", "Unwrap every face of the objects in Edit Mode"),
-                ('SELECTED', "Selection", "Unwrap only the mesh-selected faces (of every object in Edit "
+                ('ALL', "All", "Auto Unwrap and the Pixel Perfect buttons act on every face of the "
+                               "objects in Edit Mode (shown in the UV Editor), whatever is selected"),
+                ('SELECTED', "Selection", "Auto Unwrap and the Pixel Perfect buttons act on the mesh-selected faces (of every object in Edit "
                                           "Mode), from any editor: same density as the other UVs, "
                                           "packed into the free space round them"),
-                ('UV_SELECTED', "UV Selection", "Unwrap only the UV-selected islands (UV sync off), from "
+                ('UV_SELECTED', "UV Selection", "Auto Unwrap and the Pixel Perfect buttons act on the UV-selected islands (UV sync off), from "
                                                 "any editor - also the 3D Viewport: same density as the "
                                                 "other UVs shown, packed into the free space round them")],
             default='ALL')
@@ -4781,6 +4783,29 @@ if bpy is not None:
             return context.mode == 'EDIT_MESH'
 
         def execute(self, context):
+            if isinstance(self, _Stage):         # run by Auto Unwrap: it set the rule already
+                return UV_OT_pixel_perfect._execute(self, context)
+            # the panel's switch (All / Selection / UV Selection) decides what the buttons act on
+            s = context.scene.pixel_uv
+            scope = getattr(s, "unwrap_scope", 'ALL')
+            rule_before, all_before = _UV_RULE[0], _IGNORE_SELECTION[0]
+            try:
+                if scope == 'ALL':
+                    _IGNORE_SELECTION[0] = True
+                else:
+                    _UV_RULE[0] = scope == 'UV_SELECTED' and uv_sync_off(context)
+                    if not any(face_selected(context, f, bm.loops.layers.uv.active)
+                               for o in edit_objects(context) for bm in (edit_bm(o.data),)
+                               if bm.loops.layers.uv.active is not None for f in bm.faces):
+                        self.report({'ERROR'}, "%s: nothing selected (or switch to All)" % (
+                            "UV Selection: select islands in the UV Editor" if _UV_RULE[0]
+                            else "Selection: select faces"))
+                        return {'CANCELLED'}
+                return UV_OT_pixel_perfect._execute(self, context)
+            finally:
+                _UV_RULE[0], _IGNORE_SELECTION[0] = rule_before, all_before
+
+        def _execute(self, context):
             s = context.scene.pixel_uv
             W, H, _ = texture_size(context, s)
             opt = options_from(s)
@@ -6152,9 +6177,11 @@ if bpy is not None:
                 self.report({'ERROR'}, "Auto Unwrap (%s): select the %s to unwrap first" % (
                     ("UV Selection", "islands in the UV Editor") if in_uv else ("Selection", "faces")))
                 return {'CANCELLED'}
-            rule_before = _UV_RULE[0]
+            rule_before, all_before = _UV_RULE[0], _IGNORE_SELECTION[0]
             if sel_only:
                 _UV_RULE[0] = in_uv          # the later stages use the same rule
+            else:
+                _IGNORE_SELECTION[0] = True  # All: every face, whatever is UV-selected
 
             def picked(o, f):
                 return f.index in chosen.get(o.name, ())
@@ -6259,7 +6286,7 @@ if bpy is not None:
                 self.report({'ERROR'}, "Auto Unwrap: %s" % exc)
                 return {'CANCELLED'}
             finally:
-                _UV_RULE[0] = rule_before
+                _UV_RULE[0], _IGNORE_SELECTION[0] = rule_before, all_before
                 for o, bm, vs, es, fs, ls in saved:
                     for elems, st in ((bm.verts, vs), (bm.edges, es), (bm.faces, fs)):
                         for e, v in zip(elems, st):
