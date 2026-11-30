@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 49),
+    "version": (0, 9, 50),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -6396,7 +6396,7 @@ if bpy is not None:
 
     class UV_OT_pixel_auto_unwrap(bpy.types.Operator):
         bl_idname = "uv.pixel_auto_unwrap"
-        bl_label = "Auto Unwrap Character"
+        bl_label = "Auto Unwrap"
         bl_description = ("Auto Seams (or your own seams, with Seams: Mine Only), unwrap, Character "
                           "Density Preset, then Pixel Perfect (straighten, mirror stacking, "
                           "snapping, packing) on every edited object")
