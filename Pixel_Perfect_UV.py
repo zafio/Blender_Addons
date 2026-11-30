@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixel Perfect UV",
     "author": "Zafio",
-    "version": (0, 9, 43),
+    "version": (0, 9, 44),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -77,6 +77,7 @@ class Island:
         self.p3 = []          # world position per uv-vertex
         self.pl = []          # object-space position per uv-vertex
         self.group = None
+        self.pack_group = None  # (object, body part): packed close together when grouping
         self.density = 0.0    # fixed px/unit (0 = global)
         self.scale = 1.0      # multiplier on global density
         # filled by the pipeline
@@ -977,17 +978,40 @@ def broken_faces(isl, coords):
 
 # ---- packing (MaxRects, best short side fit, integer pixels) ----------------
 
-def pack_rects(sizes, W, H, pad, allow_rotate):
+def _group_order(order, groups, weight):
+    """Packing order with groups kept together: biggest group first, each group's items in
+    their usual order (biggest first)."""
+    if not groups:
+        return order
+    tot = {}
+    for i in order:
+        tot[groups[i]] = tot.get(groups[i], 0) + weight(i)
+    rank = {g: r for r, g in enumerate(sorted(tot, key=lambda g: -tot[g]))}
+    pos = {i: n for n, i in enumerate(order)}
+    return sorted(order, key=lambda i: (rank[groups[i]], pos[i]))
+
+
+def _gap(box, x, y, w, h):
+    """Pixels between a rectangle and a group's bounding box (0 when touching / inside)."""
+    bx0, by0, bx1, by1 = box
+    return max(bx0 - (x + w), 0, x - bx1) + max(by0 - (y + h), 0, y - by1)
+
+
+def pack_rects(sizes, W, H, pad, allow_rotate, groups=None):
     """sizes: list of (w, h) ints. Returns list of (x, y, rotated) or None if they don't fit.
-    Gap between islands and to the border = pad."""
+    Gap between islands and to the border = pad. groups: a key per item - items of the same
+    group go next to each other (as close as the free space allows)."""
     free = [(pad, pad, W, H)]  # x1, y1, x2, y2 (each item takes w + pad, h + pad)
     if free[0][2] <= free[0][0] or free[0][3] <= free[0][1]:
         return None
     order = sorted(range(len(sizes)), key=lambda i: (max(sizes[i]), sizes[i][0] * sizes[i][1]),
                    reverse=True)
+    order = _group_order(order, groups, lambda i: sizes[i][0] * sizes[i][1])
+    gbox = {}
     out = [None] * len(sizes)
     for i in order:
         w0, h0 = sizes[i]
+        box = gbox.get(groups[i]) if groups else None
         best = None
         options = [(w0, h0, False)]
         if allow_rotate and w0 != h0:
@@ -1000,12 +1024,18 @@ def pack_rects(sizes, W, H, pad, allow_rotate):
                     short = min(fw - ww, fh - hh)
                     long_ = max(fw - ww, fh - hh)
                     key = (short, long_, fy1, fx1)
+                    if box is not None:
+                        key = (_gap(box, fx1, fy1, ww, hh),) + key
                     if best is None or key < best[0]:
                         best = (key, fx1, fy1, ww, hh, rot)
         if best is None:
             return None
         _, x, y, ww, hh, rot = best
         out[i] = (x, y, rot)
+        if groups:
+            b = gbox.get(groups[i])
+            gbox[groups[i]] = ((x, y, x + ww, y + hh) if b is None else
+                               (min(b[0], x), min(b[1], y), max(b[2], x + ww), max(b[3], y + hh)))
         px1, py1, px2, py2 = x, y, x + ww, y + hh
         new_free = []
         for f in free:
@@ -1070,7 +1100,7 @@ def _rot_mask(m):
     return m.T[:, ::-1].copy()
 
 
-def pack_shapes(masks, W, H, pad, allow_rotate=False, obstacles=None):
+def pack_shapes(masks, W, H, pad, allow_rotate=False, obstacles=None, groups=None):
     """Packs island pixel masks (largest first) at the lowest, then leftmost, free spot. Every
     position is tested at once with an FFT correlation against the placed islands grown by
     `pad`, so islands keep `pad` pixels between them and to the border. Returns a list of
@@ -1096,8 +1126,13 @@ def pack_shapes(masks, W, H, pad, allow_rotate=False, obstacles=None):
         gy = gx = 0
         occ[gy:gy + g.shape[0], gx:gx + g.shape[1]][:OH, :OW] += g[:OH, :OW]
     order = sorted(range(len(masks)), key=lambda k: -int(masks[k].sum()))
+    # groups: a key per mask - the masks of a group go as close to the ones already placed as
+    # the free space allows (the first one of each: lowest, then leftmost, as usual)
+    order = _group_order(order, groups, lambda k: int(masks[k].sum()))
+    gbox = {}
     out = [None] * len(masks)
     for k in order:
+        box = gbox.get(groups[k]) if groups else None
         best = None
         for rot in ((False, True) if allow_rotate else (False,)):
             m = _rot_mask(masks[k]) if rot else masks[k]
@@ -1111,12 +1146,25 @@ def pack_shapes(masks, W, H, pad, allow_rotate=False, obstacles=None):
             ys, xs = np.nonzero(valid)
             if len(ys) == 0:
                 continue
-            i = int(np.lexsort((xs, ys))[0])
-            if best is None or (ys[i], xs[i]) < best[:2]:
-                best = (int(ys[i]), int(xs[i]), rot, m)
+            if box is None:
+                i = int(np.lexsort((xs, ys))[0])
+                key = (0, int(ys[i]), int(xs[i]))
+            else:
+                bx0, by0, bx1, by1 = box
+                gap = (np.maximum(np.maximum(bx0 - (xs + w), 0), xs - bx1) +
+                       np.maximum(np.maximum(by0 - (ys + h), 0), ys - by1))
+                i = int(np.lexsort((xs, ys, gap))[0])
+                key = (int(gap[i]), int(ys[i]), int(xs[i]))
+            if best is None or key < best[0]:
+                best = (key, int(ys[i]), int(xs[i]), rot, m)
         if best is None:
             return None
-        y, x, rot, m = best
+        _, y, x, rot, m = best
+        if groups:
+            h, w = m.shape
+            b = gbox.get(groups[k])
+            gbox[groups[k]] = ((x, y, x + w, y + h) if b is None else
+                               (min(b[0], x), min(b[1], y), max(b[2], x + w), max(b[3], y + h)))
         g = _dilate(m, pad)
         gy, gx = y - pad, x - pad
         y0, x0 = max(0, gy), max(0, gx)
@@ -1156,6 +1204,7 @@ class Options:
         self.allow_rotate = False
         self.stack_mirrored = True
         self.pack_shapes = True         # pack the islands' pixel shapes, not their boxes
+        self.group_pack = False         # keep each object's / body part's islands together
         self.keep_density = False      # Preserve Texel Density
         self.density_tolerance = 0.05  # largest size change snapping may cause when preserving
         self.__dict__.update(kw)
@@ -1748,8 +1797,18 @@ def _place(isl, base, do_snap, mode="ALL", keep_density=None):
     return snap_island(isl, pts, mode, keep_density) if do_snap else pts
 
 
-def _try_pack(islands, base, W, H, opt, shapes=None):
-    """shapes: pack the islands' pixel shapes (True) or their bounding boxes (False)."""
+def _pack_groups(islands, opt):
+    """A group key per island when Group Islands is on (and there is more than one group)."""
+    if not getattr(opt, "group_pack", False):
+        return None
+    keys = [isl.pack_group for isl in islands]
+    return keys if len(set(keys)) > 1 else None
+
+
+def _try_pack(islands, base, W, H, opt, shapes=None, grouped=False):
+    """shapes: pack the islands' pixel shapes (True) or their bounding boxes (False).
+    grouped: keep each object's / body part's islands together."""
+    groups = _pack_groups(islands, opt) if grouped else None
     shapes = getattr(opt, "pack_shapes", False) if shapes is None else shapes
     locs = []
     sizes = []
@@ -1770,7 +1829,7 @@ def _try_pack(islands, base, W, H, opt, shapes=None):
         # packed upside down (see above): the taken pixels flip the same way
         obstacles = {(i, H - 1 - j) for i, j in obstacles}
     if not shapes:
-        return pack_rects(sizes, W, H, opt.padding, opt.allow_rotate), locs, sizes
+        return pack_rects(sizes, W, H, opt.padding, opt.allow_rotate, groups), locs, sizes
     import numpy as np
     masks = []
     for isl, loc, (w, h) in zip(islands, locs, sizes):
@@ -1779,7 +1838,7 @@ def _try_pack(islands, base, W, H, opt, shapes=None):
         else:
             masks.append(raster_cover(isl, loc, w, h))
     return pack_shapes(masks, W, H, max(0, int(opt.padding)), opt.allow_rotate,
-                       obstacles=obstacles), locs, sizes
+                       obstacles=obstacles, groups=groups), locs, sizes
 
 
 def run(islands, W, H, opt):
@@ -1829,7 +1888,19 @@ def run(islands, W, H, opt):
                             else:
                                 lo2 = mid
                         base = lo2
-        res, locs, sizes = _try_pack(active, base, W, H, opt)
+        res = None
+        grouped_at = None
+        if _pack_groups(active, opt):
+            # each object's / body part's islands together - unless that doesn't fit. Fit Texture
+            # fills the texture, so there it may cost up to 5% of the density (reported)
+            fit = opt.density_mode == "FIT" and not getattr(opt, "obstacles", None)
+            for f in ((1.0, 0.99, 0.98, 0.97, 0.96, 0.95) if fit else (1.0,)):
+                res, locs, sizes = _try_pack(active, base * f, W, H, opt, grouped=True)
+                if res is not None:
+                    base, grouped_at = base * f, f
+                    break
+        if res is None:
+            res, locs, sizes = _try_pack(active, base, W, H, opt)
         if res is None and getattr(opt, "pack_shapes", False) and not getattr(opt, "obstacles", None):
             res, locs, sizes = _try_pack(active, base, W, H, opt, shapes=False)
         shrunk = 1.0
@@ -1869,6 +1940,7 @@ def run(islands, W, H, opt):
     stack_mirrored(islands, pairs)
     stats = {
         "shrunk": locals().get("shrunk", 1.0),
+        "grouped": locals().get("grouped_at"),
         "density": base,
         "straight": sum(1 for i in sized if i.kind == "straight"),
         "aligned": sum(1 for i in sized if i.kind in ("aligned", "keep")),
@@ -2018,6 +2090,7 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
         h = max(1, math.ceil(max(p[1] for p in pts) - my - 1e-6))
         boxes.append((mx, my))
         sizes.append((w, h))
+    gkeys = _pack_groups([islands[g[0]] for g in groups], opt)
     obstacles = getattr(opt, "obstacles", None)
     if obstacles:
         # fit round the islands that stay: their pixels are taken. Packed upside down like the
@@ -2034,11 +2107,19 @@ def run_pack_only(islands, W, H, opt, keep_overlaps=True):
             if not a.any():
                 a[:, :] = True
             arrs.append(a)
-        got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False,
-                          obstacles={(i, H - 1 - j) for i, j in obstacles})
+        ob = {(i, H - 1 - j) for i, j in obstacles}
+        got = None
+        if gkeys:
+            got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False, obstacles=ob, groups=gkeys)
+        if got is None:
+            got = pack_shapes(arrs, W, H, max(0, int(opt.padding)), False, obstacles=ob)
         res = None if got is None else [(x, H - y - h, False) for (x, y, _), (w, h) in zip(got, sizes)]
     else:
-        res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate)
+        res = None
+        if gkeys:
+            res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate, gkeys)
+        if res is None:
+            res = pack_rects(sizes, W, H, opt.padding, opt.allow_rotate)
         if res is not None:
             # top left corner first (boxes: no mirroring needed)
             res = [(x, H - y - (w if rot else h), rot) for (x, y, rot), (w, h) in zip(res, sizes)]
@@ -4473,7 +4554,7 @@ if bpy is not None:
             density_mode=s.density_mode, density=s.density, snap=True, pack=s.pack,
             padding=s.padding, allow_rotate=s.allow_rotate, snap_mode=s.snap_mode,
             stack_mirrored=s.stack_mirrored, keep_density=s.keep_density, orient=s.orient,
-            pack_shapes=s.pack_shapes,
+            pack_shapes=s.pack_shapes, group_pack=s.group_pack,
             density_tolerance=s.density_tolerance / 100.0)
 
     def _texture_size_changed(s, context, key):
@@ -4530,6 +4611,10 @@ if bpy is not None:
             name="Pack Shapes", default=True,
             description="Pack the islands' actual pixel shapes, so small islands fill the gaps of big "
                         "ones (tighter, higher density). Off: pack their bounding boxes (faster)")
+        group_pack: BoolProperty(
+            name="Group Islands", default=True,
+            description="Pack each object's islands together, and inside it each body part's (head, "
+                        "hands, body, legs...), unless that doesn't fit - then they pack as usual")
         allow_rotate: BoolProperty(name="Rotate 90°", default=False,
                                    description="Allow islands to be rotated by 90° when packing")
         straighten: BoolProperty(name="Straighten Quad Islands", default=True,
@@ -4715,6 +4800,8 @@ if bpy is not None:
                 self.report({'WARNING'}, "No faces")
                 return {'CANCELLED'}
             islands = find_islands(recs)
+            if self.step in ('ALL', 'PACK') and s.group_pack:
+                set_pack_groups(context, islands, recs, s)
             # only part of the layout selected: fit in round the rest (it doesn't move and isn't
             # overlapped; the selection gets its density)
             partial = False
@@ -4776,6 +4863,10 @@ if bpy is not None:
                 if st.get("shrunk", 1.0) < 1.0:
                     msg += " (texture full: the selection fits at %d%% of that density)" % round(
                         100 * st["shrunk"])
+                g = st.get("grouped")
+                if g is not None:
+                    msg += ", parts grouped" + ("" if g >= 1.0 else " (%d%% less density for that)"
+                                                % round(100 * (1 - g)))
                 if not partial:
                     try:
                         s.last_density = st["density"]     # shown next to the multipliers
@@ -5245,6 +5336,31 @@ if bpy is not None:
     # head / body ratio of the hand-made sample unwraps
     CHARACTER_PRESET = dict(head=2.4, hands=1.3, body=1.0, legs=0.8, props=1.5, misc=0.5,
                             head_from=0.78, legs_to=0.45, hands_from=0.6, uniform_islands=True)
+
+    def set_pack_groups(context, islands, recs, s):
+        """Each island's (object, body part) - the part most of its faces belong to."""
+        try:
+            p = character_preset(s)
+            part = {}
+            for o, bm, cents, parts in classify_parts(context, p["head_from"], p["legs_to"],
+                                                       p["hands_from"], p["uniform_islands"],
+                                                       create_layers=False):
+                for (f, _), name in zip(cents, parts):
+                    part[(o.name, f.index)] = name
+        except Exception:
+            part = {}
+        for isl in islands:
+            votes = {}
+            obj = None
+            for fid in isl.face_ids:
+                r = recs[fid]
+                if not r.ref or not r.ref[1]:
+                    continue
+                o = r.ref[2]
+                obj = obj or o.name
+                key = (o.name, part.get((o.name, r.ref[1][0].face.index), ""))
+                votes[key] = votes.get(key, 0) + 1
+            isl.pack_group = max(votes, key=votes.get) if votes else (obj, "")
 
     def character_preset(s):
         """The preset values shown in the panel."""
@@ -6330,6 +6446,7 @@ if bpy is not None:
                 sub.enabled = s.pack
                 sub.prop(s, "padding")
                 sub.prop(s, "pack_shapes")
+                sub.prop(s, "group_pack")
                 sub.prop(s, "allow_rotate")
                 box.prop(s, "stack_mirrored")
                 box.prop(s, "preserve_texture")
