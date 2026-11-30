@@ -2,11 +2,10 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 20),
+    "version": (0, 0, 21),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
-                "Texture Paint: Shift+Tab texture list (Tab: all images), Shift+Q swap last two. "
-                "Image Editor: Shift+Tab image list. "
+                "Shift+Tab image list (Image Editor, 3D View Texture Paint), Shift+Q swap last two. "
                 "Blend pie: RMB, Shift+X swap blend, Alt+X black & white, Alt+R reload painted image",
     "warning": "",
     "wiki_url": "",
@@ -1008,11 +1007,7 @@ def stop_size_watch():
         bpy.app.handlers.load_pre.remove(_size_watch_load_pre)
 
 
-###############   PAINT TEXTURE SWITCHER (Shift+Tab list, Shift+Q swap)
-# Material mode (Texture Slots > Mode: Material): the list shows the paint slots
-# (Image Texture nodes) of every material on the object. Single Image mode: every image.
-# Picking one makes it the paint target, the active node in the Shader Editor, and the
-# image shown in every unpinned Image / UV Editor.
+###############   PAINT TEXTURE SWITCHER (Shift+Q swap; the Shift+Tab list is under IMAGE LIST)
 NON_PAINT_IMAGE_TYPES = {'RENDER_RESULT', 'COMPOSITING'}
 TEX_HISTORY_SIZE = 2
 _tex_history = []   # textures picked from the list: (material name or "", image name), newest last
@@ -1026,22 +1021,6 @@ def _paint_obj(context):
 def _uses_material_slots(context):
     return (context.mode == 'PAINT_TEXTURE' and _paint_obj(context) is not None and
             context.scene.tool_settings.image_paint.mode == 'MATERIAL')
-
-
-def list_paint_textures(context):
-    """[(material_index, material, [images])]. material_index -1 = single image mode."""
-    if _uses_material_slots(context):
-        out = []
-        for i, slot in enumerate(_paint_obj(context).material_slots):
-            mat = slot.material
-            if mat is None:
-                continue
-            images = [img for img in mat.texture_paint_images if img is not None]
-            if images:
-                out.append((i, mat, images))
-        return out
-    images = [img for img in bpy.data.images if img.type not in NON_PAINT_IMAGE_TYPES]
-    return [(-1, None, images)] if images else []
 
 
 def current_paint_texture(context):
@@ -1167,30 +1146,6 @@ def selected_texture_nodes_images(context):
     return images
 
 
-class SNA_OT_Set_Paint_Texture(bpy.types.Operator):
-    bl_idname = "sna.set_paint_texture"
-    bl_label = "Paint on Texture"
-    bl_description = "Paint on this texture (also shown in the Image / UV Editor and made the active node)"
-    bl_options = {'REGISTER'}
-
-    material_index: bpy.props.IntProperty(default=-1, options={'SKIP_SAVE'})
-    image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
-
-    def execute(self, context):
-        image = bpy.data.images.get(self.image_name)
-        if not set_paint_texture(context, self.material_index, image):
-            self.report({'WARNING'}, f"Can't paint on '{self.image_name}' here")
-            return {'CANCELLED'}
-        remember_paint_texture(context, self.material_index, image)
-        return {'FINISHED'}
-
-    def invoke(self, context, event):
-        result = self.execute(context)
-        if 'FINISHED' in result and context.window:
-            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
-        return result
-
-
 class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
     bl_idname = "sna.swap_paint_texture"
     bl_label = "Swap Paint Texture"
@@ -1227,37 +1182,6 @@ class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
             return {'CANCELLED'}
         self.report({'INFO'}, f"Painting on {image.name}")
         return {'FINISHED'}
-
-
-class SNA_PT_Paint_Texture_List(bpy.types.Panel):
-    bl_label = "Paint Textures"
-    bl_idname = "SNA_PT_Paint_Texture_List"
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "WINDOW"
-    bl_ui_units_x = 12
-
-    def draw(self, context):
-        layout = self.layout
-        try:
-            groups = list_paint_textures(context)
-            cur = current_paint_texture(context)
-            if not groups:
-                layout.label(text="No textures to paint on", icon='INFO')
-                return
-            show_headers = len(groups) > 1
-            for mat_index, mat, images in groups:
-                col = layout.column(align=True)
-                if show_headers:
-                    col.label(text=mat.name, icon='MATERIAL')
-                for img in images:
-                    active = (mat_index, img) == cur
-                    op = col.operator("sna.set_paint_texture", text=img.name,
-                                      icon_value=layout.icon(img), depress=active)
-                    op.material_index = mat_index
-                    op.image_name = img.name
-            layout.label(text="Tab: all images   Shift+Q: swap last two")
-        except Exception as exc:
-            print(str(exc) + " | Error in Paint Textures panel")
 
 
 ###############   BLEND MODE PIE (RMB), Shift+X swap, Alt+X reset colors
@@ -1520,11 +1444,19 @@ class SNA_OT_Call_Paint_Popup(bpy.types.Operator):
         return {'PASS_THROUGH'}
 
 
-###############   IMAGE LIST (Shift+Tab in the Image Editor, or Tab inside the paint list)
-# Both texture lists are mouse-away popups (invoke_popup) so the add-on can close them
-# (close_popup_by_cursor): picking closes the list, and Tab swaps the paint list for this one.
-TEXTURE_POPUP_WIDTH = 240   # px (12 UI units, like the old Shift+Tab popover)
+###############   IMAGE LIST (Shift+Tab: Image Editor in any mode, 3D View in Texture Paint)
+# One list of every image. Picking one:
+#  - Image Editor: shows it there (in Paint mode, that's what the editor paints on).
+#  - Texture Paint, Single Image mode: becomes the canvas.
+#  - Texture Paint, Material mode: becomes the active Image Texture node (= paint slot) of the
+#    active material of the active object and of every other selected mesh object; a node is
+#    added when the material has none with that image. Objects with no material: asks first,
+#    Single Image (switches the mode) or Material (new material named after the object).
+# Image / UV Editors that showed the texture painted until then follow it (sync_image_editors).
+# It's a mouse-away popup (invoke_popup) so a pick can close it (close_popup_by_cursor).
 IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
+NO_MATERIAL_MENU_ID = "SNA_MT_No_Material_Choice"
+_pending_pick = {"image": ""}   # image waiting for the Single Image / Material answer
 
 
 def _image_editor(context):
@@ -1546,19 +1478,6 @@ def show_in_image_editor(space, image):
         space.use_image_pin = pinned
 
 
-def find_paint_slot(context, image):
-    """(material_index, image) when `image` can be painted on here, else None."""
-    if _uses_material_slots(context):
-        for i, slot in enumerate(_paint_obj(context).material_slots):
-            mat = slot.material
-            if mat is not None and image in list(mat.texture_paint_images):
-                return (i, image)
-        return None
-    if context.mode == 'PAINT_TEXTURE':
-        return (-1, image)
-    return None
-
-
 def _ui_scale(context):
     try:
         return float(context.preferences.view.ui_scale)
@@ -1566,39 +1485,166 @@ def _ui_scale(context):
         return 1.0
 
 
+def paint_target_objects(context):
+    """Active mesh object first, then the other selected mesh objects."""
+    active = _paint_obj(context)
+    objs = [active] if active is not None else []
+    for obj in getattr(context, "selected_objects", None) or []:
+        if obj.type == 'MESH' and obj not in objs:
+            objs.append(obj)
+    return objs
+
+
+def has_material(obj):
+    return any(slot.material is not None for slot in obj.material_slots)
+
+
+def ensure_image_node(mat, image):
+    """The material's Image Texture node showing `image`, added (below the others) if missing."""
+    if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
+        mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    tex_nodes = [n for n in nodes if n.type == 'TEX_IMAGE']
+    for node in tex_nodes:
+        if node.image == image:
+            return node, False
+    node = nodes.new('ShaderNodeTexImage')
+    node.image = image
+    if tex_nodes:
+        node.location = (min(n.location.x for n in tex_nodes), min(n.location.y for n in tex_nodes) - 300)
+    else:
+        others = list(n for n in nodes if n != node)
+        x = min((n.location.x for n in others), default=0.0)
+        node.location = (x - 350, 300)
+    return node, True
+
+
+def new_material_for(obj, image):
+    """Material named after the object, with an Image Texture node (wired to Base Color)."""
+    mat = bpy.data.materials.new(name=obj.name)
+    if hasattr(mat, "use_nodes"):
+        mat.use_nodes = True
+    node, _ = ensure_image_node(mat, image)
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    if bsdf is not None and "Base Color" in bsdf.inputs:
+        mat.node_tree.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+    if len(obj.data.materials) == 0:
+        obj.data.materials.append(mat)
+    else:
+        obj.active_material = mat         # fills the active (empty) slot
+    return mat
+
+
+def make_active_paint_node(mat, node):
+    """Active node = paint slot. The slot index follows once Blender refreshes the slots."""
+    mat.node_tree.nodes.active = node
+    images = list(mat.texture_paint_images)
+    if node.image in images:
+        mat.paint_active_slot = images.index(node.image)
+
+
 class SNA_OT_Pick_Image(bpy.types.Operator):
     bl_idname = "sna.pick_image"
-    bl_label = "Show Image"
-    bl_description = ("Image Editor: show this image. 3D View: paint on it if it's a paint slot "
-                      "of the object (else it's only shown in the Image Editor)")
-    bl_options = {'REGISTER'}
+    bl_label = "Use Image"
+    bl_description = ("Image Editor: show this image. Texture Paint: paint on it (Single Image: canvas; "
+                      "Material: active Image Texture node of the selected objects, added if missing)")
+    bl_options = {'REGISTER', 'UNDO'}
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+    no_material: bpy.props.EnumProperty(
+        items=[('ASK', "Ask", ""), ('IMAGE', "Single Image", ""), ('MATERIAL', "Material", "")],
+        default='ASK', options={'SKIP_SAVE'})
 
     def execute(self, context):
+        self._needs_choice = False
         image = bpy.data.images.get(self.image_name)
         if image is None:
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
+        if context.mode == 'PAINT_TEXTURE' and _paint_obj(context) is not None:
+            if not self._paint(context, image):
+                return {'CANCELLED'}
         space = _image_editor(context)
         if space is not None:
-            show_in_image_editor(space, image)      # in Paint mode, also what this editor paints on
-            context.area.tag_redraw()
-            return {'FINISHED'}
-        slot = find_paint_slot(context, image)
-        if slot is not None and set_paint_texture(context, *slot):
-            remember_paint_texture(context, *slot)
-            return {'FINISHED'}
-        sync_image_editors(context, current_paint_texture(context)[1], image)
-        self.report({'INFO'}, f"'{image.name}' isn't a paint slot of this object: shown in the "
-                              f"Image Editor only")
+            show_in_image_editor(space, image)
+        if context.screen:
+            for area in context.screen.areas:
+                area.tag_redraw()
         return {'FINISHED'}
+
+    def _paint(self, context, image):
+        ip = context.scene.tool_settings.image_paint
+        old = current_paint_texture(context)[1]
+        objs = paint_target_objects(context)
+        if ip.mode == 'MATERIAL':
+            missing = [o for o in objs if not has_material(o)]
+            if missing and self.no_material == 'ASK':
+                self._needs_choice = True
+                return False
+            if missing and self.no_material == 'IMAGE':
+                ip.mode = 'IMAGE'
+            else:
+                for obj in missing:
+                    new_material_for(obj, image)
+        if ip.mode != 'MATERIAL':
+            ip.canvas = image
+            remember_paint_texture(context, -1, image)
+        else:
+            added = 0
+            done = set()
+            for obj in objs:
+                mat = obj.active_material
+                if mat is None or mat.name in done:
+                    continue
+                done.add(mat.name)
+                node, new = ensure_image_node(mat, image)
+                added += new
+                make_active_paint_node(mat, node)
+            active = _paint_obj(context)
+            if active.active_material is not None:
+                remember_paint_texture(context, active.active_material_index, image)
+            if added:
+                self.report({'INFO'}, f"Added an Image Texture node for '{image.name}' to "
+                                      f"{added} material(s)")
+        sync_image_editors(context, old, image)
+        return True
 
     def invoke(self, context, event):
         result = self.execute(context)
-        if 'FINISHED' in result and context.window:
-            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        if self.no_material != 'ASK':
+            return result                       # picked in the Single Image / Material menu
+        window = context.window
+        if self._needs_choice and window:
+            _pending_pick["image"] = self.image_name
+            area, region = context.area, context.region
+
+            def ask():
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
+            close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
+            return {'CANCELLED'}
+        if 'FINISHED' in result and window:
+            close_popup_by_cursor(window, event.mouse_x, event.mouse_y)
         return result
+
+
+class SNA_MT_No_Material_Choice(bpy.types.Menu):
+    bl_idname = NO_MATERIAL_MENU_ID
+    bl_label = "No Material"
+
+    def draw(self, context):
+        layout = self.layout
+        name = _pending_pick["image"]
+        missing = [o.name for o in paint_target_objects(context) if not has_material(o)]
+        who = missing[0] if len(missing) == 1 else f"{len(missing)} objects"
+        layout.label(text=f"{who}: no material. Paint '{name}' as:")
+        op = layout.operator("sna.pick_image", text="Single Image", icon='IMAGE_DATA')
+        op.image_name = name
+        op.no_material = 'IMAGE'
+        op = layout.operator("sna.pick_image", text="Material (new, named after the object)",
+                             icon='MATERIAL')
+        op.image_name = name
+        op.no_material = 'MATERIAL'
 
 
 class SNA_OT_Delete_Image(bpy.types.Operator):
@@ -1662,44 +1708,28 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             images = browse_images()
             if not images:
                 layout.label(text="No images", icon='INFO')
-                return
-            space = _image_editor(context)
-            current = space.image if space is not None else current_paint_texture(context)[1]
-            col = layout.column(align=True)
-            for img in images:
-                row = col.row(align=True)
-                op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
-                                  depress=(img == current))
-                op.image_name = img.name
-                row.prop(img, "use_fake_user", text="",
-                         icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
-                op = row.operator("sna.delete_image", text="", icon='X')
-                op.image_name = img.name
+            else:
+                space = _image_editor(context)
+                current = space.image if space is not None else current_paint_texture(context)[1]
+                col = layout.column(align=True)
+                for img in images:
+                    row = col.row(align=True)
+                    op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
+                                      depress=(img == current))
+                    op.image_name = img.name
+                    row.prop(img, "use_fake_user", text="",
+                             icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
+                    op = row.operator("sna.delete_image", text="", icon='X')
+                    op.image_name = img.name
+            layout.label(text="Shift+Q: swap last two picks")
         except Exception as exc:
             print(str(exc) + " | Error in Images popup")
 
 
-class SNA_OT_Paint_Texture_Popup(bpy.types.Operator):
-    """The Shift+Tab paint texture list (Tab while it's open switches to all images)"""
-    bl_idname = "sna.paint_texture_popup"
-    bl_label = "Paint Textures"
-    bl_options = {'INTERNAL'}
-
-    def invoke(self, context, event):
-        return context.window_manager.invoke_popup(self, width=TEXTURE_POPUP_WIDTH)
-
-    def execute(self, context):
-        return {'FINISHED'}
-
-    def draw(self, context):
-        SNA_PT_Paint_Texture_List.draw(self, context)
-
-
 class SNA_OT_Texture_List(bpy.types.Operator):
-    """Shift+Tab: Image Editor outside Paint mode -> all images; painting -> paint texture list,
-    where Tab switches to all images"""
+    """Shift+Tab: the image list (Image Editor in any mode, 3D View in Texture Paint)"""
     bl_idname = "sna.texture_list"
-    bl_label = "Texture List"
+    bl_label = "Image List"
     bl_options = {'INTERNAL'}
 
     @classmethod
@@ -1707,43 +1737,8 @@ class SNA_OT_Texture_List(bpy.types.Operator):
         return is_texture_paint(context) or _image_editor(context) is not None
 
     def invoke(self, context, event):
-        if _image_editor(context) is not None and not image_editor_painting(context):
-            bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
-            return {'FINISHED'}
-        if not is_texture_paint(context):
-            return {'PASS_THROUGH'}
-        bpy.ops.sna.paint_texture_popup('INVOKE_DEFAULT')
-        # Watch for Tab. Added after the popup, so this handler sees keys before the popup does.
-        groups = list_paint_textures(context)
-        rows = sum(len(images) + (1 if len(groups) > 1 else 0) for _, _, images in groups) + 2
-        scale = _ui_scale(context)
-        # Farther than this from where it opened, the mouse has left the popup (so it's closed)
-        self._reach = math.hypot(TEXTURE_POPUP_WIDTH * scale, rows * 22 * scale) + 40 * scale
-        self._xy = (event.mouse_x, event.mouse_y)
-        self._t0 = time.monotonic()
-        self._win, self._area, self._region = context.window, context.area, context.region
-        context.window_manager.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
-
-    def _open_image_list(self):
-        with bpy.context.temp_override(window=self._win, area=self._area, region=self._region):
-            bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
-
-    def modal(self, context, event):
-        if event.type == 'TAB' and event.value == 'PRESS':
-            if getattr(event, "is_repeat", False):
-                return {'RUNNING_MODAL'}
-            close_popup_by_cursor(self._win, event.mouse_x, event.mouse_y, then=self._open_image_list)
-            return {'FINISHED'}
-        if event.value == 'PRESS' and event.type in {'LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE', 'ESC',
-                                                     'RET', 'NUMPAD_ENTER'}:
-            return {'FINISHED', 'PASS_THROUGH'}     # picked / clicked away / cancelled
-        if event.type == 'MOUSEMOVE' and math.hypot(event.mouse_x - self._xy[0],
-                                                    event.mouse_y - self._xy[1]) > self._reach:
-            return {'FINISHED', 'PASS_THROUGH'}     # mouse left: the popup has closed
-        if event.type == 'WINDOW_DEACTIVATE' or time.monotonic() - self._t0 > 300.0:
-            return {'FINISHED', 'PASS_THROUGH'}
-        return {'PASS_THROUGH'}
+        bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
+        return {'FINISHED'}
 
 
 def _new_popup_item(km, typ, panel, keep_open=True, **mods):
@@ -1882,15 +1877,13 @@ def register():
     bpy.utils.register_class(SNA_OT_Toggle_Ui_Style)
     bpy.utils.register_class(SNA_OT_Toggle_Ui_Size)
     bpy.utils.register_class(SNA_OT_Paint_Size_Watcher)
-    bpy.utils.register_class(SNA_OT_Set_Paint_Texture)
     bpy.utils.register_class(SNA_OT_Swap_Paint_Texture)
-    bpy.utils.register_class(SNA_PT_Paint_Texture_List)
     bpy.utils.register_class(SNA_OT_Brush_Settings_Popup)
     bpy.utils.register_class(SNA_OT_Call_Paint_Popup)
     bpy.utils.register_class(SNA_OT_Pick_Image)
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Image_List_Popup)
-    bpy.utils.register_class(SNA_OT_Paint_Texture_Popup)
+    bpy.utils.register_class(SNA_MT_No_Material_Choice)
     bpy.utils.register_class(SNA_OT_Texture_List)
     bpy.utils.register_class(SNA_OT_Set_Blend_Mode)
     bpy.utils.register_class(SNA_OT_Swap_Blend_Mode)
@@ -1923,15 +1916,13 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Swap_Blend_Mode)
     bpy.utils.unregister_class(SNA_OT_Set_Blend_Mode)
     bpy.utils.unregister_class(SNA_OT_Texture_List)
-    bpy.utils.unregister_class(SNA_OT_Paint_Texture_Popup)
+    bpy.utils.unregister_class(SNA_MT_No_Material_Choice)
     bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Image)
     bpy.utils.unregister_class(SNA_OT_Call_Paint_Popup)
     bpy.utils.unregister_class(SNA_OT_Brush_Settings_Popup)
-    bpy.utils.unregister_class(SNA_PT_Paint_Texture_List)
     bpy.utils.unregister_class(SNA_OT_Swap_Paint_Texture)
-    bpy.utils.unregister_class(SNA_OT_Set_Paint_Texture)
     bpy.utils.unregister_class(SNA_OT_Paint_Size_Watcher)
     bpy.utils.unregister_class(SNA_OT_Toggle_Ui_Size)
     bpy.utils.unregister_class(SNA_OT_Toggle_Ui_Style)
