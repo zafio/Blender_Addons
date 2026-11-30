@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 28),
+    "version": (0, 0, 29),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1740,6 +1740,30 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SNA_AddonPreferences(bpy.types.AddonPreferences):
+    bl_idname = __name__
+
+    delete_prompt: bpy.props.BoolProperty(
+        name="Delete prompt",
+        description="Ask before deleting an image or material from the Shift+Tab list. "
+                    "Off: delete right away",
+        default=False,
+    )
+
+    def draw(self, context):
+        self.layout.prop(self, "delete_prompt")
+
+
+def addon_preferences(context):
+    addon = context.preferences.addons.get(__name__)
+    return addon.preferences if addon else None
+
+
+def delete_prompt_enabled(context):
+    prefs = addon_preferences(context)
+    return False if prefs is None else prefs.delete_prompt
+
+
 class SNA_OT_Delete_Image(bpy.types.Operator):
     bl_idname = "sna.delete_image"
     bl_label = "Delete Image"
@@ -1752,6 +1776,8 @@ class SNA_OT_Delete_Image(bpy.types.Operator):
         image = bpy.data.images.get(self.image_name)
         if image is None:
             return {'CANCELLED'}
+        if not delete_prompt_enabled(context):
+            return self.execute(context)
         message = f"Delete '{image.name}'?"
         if image.is_dirty:
             message += " Its unsaved painting will be lost."
@@ -1858,6 +1884,8 @@ class SNA_OT_Delete_Material(bpy.types.Operator):
         mat = bpy.data.materials.get(self.material_name)
         if mat is None:
             return {'CANCELLED'}
+        if not delete_prompt_enabled(context):
+            return self.execute(context)
         users = real_users(mat)
         message = f"Delete '{mat.name}'?" + (f" It's used {users} time(s)." if users else "")
         wm = context.window_manager
@@ -1930,6 +1958,14 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 buttons.operator("image.new", text="", icon='ADD')
                 buttons.operator("image.open", text="", icon='FILE_FOLDER')
                 self.draw_images(context, layout)
+
+            footer = layout.row()
+            footer.label(text="" if materials else "Shift+Q: swap last two picks")
+            prefs = addon_preferences(context)
+            if prefs is not None:
+                right = footer.row()
+                right.alignment = 'RIGHT'
+                right.prop(prefs, "delete_prompt", text="")
         except Exception as exc:
             print(str(exc) + " | Error in Images popup")
 
@@ -1953,7 +1989,6 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                          icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
                 op = row.operator("sna.delete_image", text="", icon='X')
                 op.image_name = img.name
-        layout.label(text="Shift+Q: swap last two picks")
 
     def draw_materials(self, context, layout):
         mats = [m for m in bpy.data.materials if not getattr(m, "is_grease_pencil", False)]
@@ -2137,6 +2172,7 @@ def sn_unregister_properties():
 
 ###############   REGISTER ADDON
 def register():
+    bpy.utils.register_class(SNA_AddonPreferences)
     sn_register_icons()
     sn_register_properties()
     bpy.utils.register_class(SNA_OT_Toggle_X_Mirror)
@@ -2215,6 +2251,7 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Toggle_Z_Mirror)
     bpy.utils.unregister_class(SNA_OT_Toggle_Y_Mirror)
     bpy.utils.unregister_class(SNA_OT_Toggle_X_Mirror)
+    bpy.utils.unregister_class(SNA_AddonPreferences)
 
 
 if __name__ == "__main__":
