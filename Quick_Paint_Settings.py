@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 29),
+    "version": (0, 0, 30),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1042,10 +1042,10 @@ def current_paint_texture(context):
 
 
 def sync_image_editors(context, old_image, image):
-    """Switch Image / UV Editors that show `old_image` (the texture painted on until now)
-    to `image`. Editors showing any other image are left alone, so an editor kept on another
-    texture stays there. Pinning doesn't matter (Blender auto-pins UV Editors when an image is
-    picked in them by hand); each editor keeps its pin state.
+    """Switch Image / UV Editors that show `old_image` (the texture painted on until now) to
+    `image`. Editors showing any other image, and pinned editors, are left alone. (Blender
+    also pins a UV Editor by itself when an image is picked in its dropdown by hand: unpin it
+    once to make it follow. The add-on never changes an editor's pin state.)
     """
     if old_image is None or old_image == image:
         return
@@ -1060,6 +1060,8 @@ def sync_image_editors(context, old_image, image):
             if space.image != old_image:
                 continue
             pinned = getattr(space, "use_image_pin", False)
+            if pinned:
+                continue
             space.image = image
             if hasattr(space, "use_image_pin") and space.use_image_pin != pinned:
                 space.use_image_pin = pinned
