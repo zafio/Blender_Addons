@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 34),
+    "version": (0, 0, 35),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1894,6 +1894,24 @@ def _double_or_halve(op, key):
         setattr(op, key, val)        # runs this again with new == val: kept as is
 
 
+def _size_changed(op, key):
+    """X or Y changed: arrows double / halve; with Link XY the other side gets the same value."""
+    _double_or_halve(op, key)
+    if not op.link_xy:
+        return
+    other = 'height' if key == 'width' else 'width'
+    val = getattr(op, key)
+    if getattr(op, other) != val:
+        setattr(op, other + "_prev", val)   # so the other side's update keeps it as typed
+        setattr(op, other, val)
+
+
+def _link_xy_changed(op, context):
+    if op.link_xy and op.height != op.width:
+        op.height_prev = op.width
+        op.height = op.width
+
+
 class SNA_OT_New_Image(bpy.types.Operator):
     """Blender's New Image, plus a Pixel Grid generated type (Pixeluv's 1-pixel checker)"""
     bl_idname = "sna.new_image"
@@ -1904,11 +1922,14 @@ class SNA_OT_New_Image(bpy.types.Operator):
     name: bpy.props.StringProperty(name="Name", default="Untitled")
     width: bpy.props.IntProperty(name="Width", default=256, min=1, max=16384, subtype='PIXEL',
                                  description="Image width. The arrows halve / double it",
-                                 update=lambda self, ctx: _double_or_halve(self, "width"))
+                                 update=lambda self, ctx: _size_changed(self, "width"))
     height: bpy.props.IntProperty(name="Height", default=256, min=1, max=16384, subtype='PIXEL',
                                   description="Image height. The arrows halve / double it",
-                                  update=lambda self, ctx: _double_or_halve(self, "height"))
+                                  update=lambda self, ctx: _size_changed(self, "height"))
     # last value of each size, to tell an arrow step (+1 / -1) from a typed value
+    link_xy: bpy.props.BoolProperty(name="Link XY", default=False,
+                                    description="Changing X or Y changes the other to the same value",
+                                    update=_link_xy_changed)
     width_prev: bpy.props.IntProperty(default=256, options={'HIDDEN'})
     height_prev: bpy.props.IntProperty(default=256, options={'HIDDEN'})
     color: bpy.props.FloatVectorProperty(name="Color", subtype='COLOR_GAMMA', size=4, min=0.0, max=1.0,
@@ -1938,6 +1959,7 @@ class SNA_OT_New_Image(bpy.types.Operator):
         size = left.row(align=True)
         size.prop(self, "width", text="X")
         size.prop(self, "height", text="Y")
+        left.prop(self, "link_xy")
         # right: color box and generated type
         right = split.column(align=True)
         color = right.row(align=True)
