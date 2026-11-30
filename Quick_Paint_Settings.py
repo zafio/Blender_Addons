@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 31),
+    "version": (0, 0, 32),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1896,8 +1896,8 @@ class SNA_OT_New_Image(bpy.types.Operator):
         items=[('BLANK', "Blank", "Generate a blank image"),
                ('UV_GRID', "UV Grid", "Generated grid to test UV mappings"),
                ('COLOR_GRID', "Color Grid", "Generated improved UV grid to test UV mappings"),
-               ('PIXEL_GRID', "Pixel Grid", "1-pixel checker for pixel art (Pixeluv's TD grid), "
-                                            "packed into the .blend")],
+               ('PIXEL_GRID', "Pixel Grid", "1-pixel checker for pixel art (Pixeluv's TD grid, fully "
+                                            "opaque), packed into the .blend")],
         default='BLANK')
     float_buffer: bpy.props.BoolProperty(name="32-bit Float", default=False)
 
@@ -1915,14 +1915,14 @@ class SNA_OT_New_Image(bpy.types.Operator):
         sub = col.column()
         sub.enabled = self.generated_type != 'PIXEL_GRID'     # the grid has its own colors
         sub.prop(self, "color")
-        sub.prop(self, "alpha")
+        col.prop(self, "alpha")
         col.prop(self, "generated_type")
         col.prop(self, "float_buffer")
 
     def execute(self, context):
         pixel_grid = self.generated_type == 'PIXEL_GRID'
         img = bpy.data.images.new(self.name, self.width, self.height,
-                                  alpha=self.alpha and not pixel_grid, float_buffer=self.float_buffer)
+                                  alpha=self.alpha, float_buffer=self.float_buffer)
         if pixel_grid:
             img.pixels.foreach_set(make_checker(self.width, self.height).ravel())
             img.pack()          # keep the pixels in the .blend (a generated image would regenerate)
