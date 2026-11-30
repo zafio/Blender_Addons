@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 26),
+    "version": (0, 0, 27),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1399,7 +1399,9 @@ IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
 NO_MATERIAL_MENU_ID = "SNA_MT_No_Material_Choice"
 _pending_pick = {"image": ""}   # image waiting for the Single Image / Material answer
 _list_origin = {"xy": None}     # where the image list opened (its top): the question opens there
-_list_tab = {"tab": 'IMAGES'}   # 'IMAGES' or 'MATERIALS', kept for the session
+# Images / Materials tab: WindowManager.qps_list_materials (a property, so changing it from a
+# button inside the popup makes Blender rebuild the popup in place; closing and reopening it
+# left a duplicate when the old one didn't close)
 
 
 def _image_editor(context):
@@ -1880,32 +1882,6 @@ class SNA_OT_Delete_Material(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class SNA_OT_List_Tab(bpy.types.Operator):
-    """Switch the Shift+Tab list between Images and Materials (closes and reopens it in place)"""
-    bl_idname = "sna.list_tab"
-    bl_label = "List Tab"
-    bl_options = {'INTERNAL'}
-
-    tab: bpy.props.EnumProperty(items=[('IMAGES', "Images", ""), ('MATERIALS', "Materials", "")],
-                                options={'SKIP_SAVE'})
-
-    def invoke(self, context, event):
-        if _list_tab["tab"] == self.tab:
-            return {'CANCELLED'}
-        _list_tab["tab"] = self.tab
-        window, area, region = context.window, context.area, context.region
-        if window is None:
-            return {'CANCELLED'}
-
-        def reopen():
-            with bpy.context.temp_override(window=window, area=area, region=region):
-                bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
-        # back to where the list opened, so it reopens in the same place
-        x, y = _list_origin["xy"] or (event.mouse_x, event.mouse_y)
-        close_popup_by_cursor(window, x, y, then=reopen)
-        return {'FINISHED'}
-
-
 class SNA_OT_Image_List_Popup(bpy.types.Operator):
     """All images, with fake user / delete per image and New / Open at the top"""
     bl_idname = "sna.image_list_popup"
@@ -1922,15 +1898,17 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
     def draw(self, context):
         layout = self.layout
         try:
-            tab = _list_tab["tab"]
+            wm = context.window_manager
+            materials = wm.qps_list_materials
             header = layout.row()
             tabs = header.row(align=True)
-            for key, label, icon in (('IMAGES', "Images", 'IMAGE_DATA'), ('MATERIALS', "Materials", 'MATERIAL')):
-                op = tabs.operator("sna.list_tab", text=label, icon=icon, depress=(tab == key))
-                op.tab = key
+            # Both buttons toggle the same property, so either one switches to the other tab
+            tabs.prop(wm, "qps_list_materials", text="Images", icon='IMAGE_DATA', toggle=True,
+                      invert_checkbox=True)
+            tabs.prop(wm, "qps_list_materials", text="Materials", icon='MATERIAL', toggle=True)
             buttons = header.row(align=True)
             buttons.alignment = 'RIGHT'
-            if tab == 'MATERIALS':
+            if materials:
                 buttons.operator("sna.new_material", text="", icon='ADD')
                 self.draw_materials(context, layout)
             else:
@@ -2112,8 +2090,24 @@ def sn_register_properties():
         get=get_bg_gradient,
         set=set_bg_gradient
     )
+    bpy.types.WindowManager.qps_list_materials = bpy.props.BoolProperty(
+        name="Materials",
+        description="Shift+Tab list: show materials instead of images (click either tab to switch)",
+        default=False,
+        update=_redraw_all,
+    )
+
+
+def _redraw_all(self, context):
+    for window in context.window_manager.windows:
+        if window.screen is not None:
+            for area in window.screen.areas:
+                area.tag_redraw()
+
 
 def sn_unregister_properties():
+    if hasattr(bpy.types.WindowManager, "qps_list_materials"):
+        del bpy.types.WindowManager.qps_list_materials
     if hasattr(bpy.types.Scene, "rand_hue"):
         del bpy.types.Scene.rand_hue
     if hasattr(bpy.types.Scene, "rand_sat"):
@@ -2148,7 +2142,6 @@ def register():
     bpy.utils.register_class(SNA_OT_Pick_Material)
     bpy.utils.register_class(SNA_OT_New_Material)
     bpy.utils.register_class(SNA_OT_Delete_Material)
-    bpy.utils.register_class(SNA_OT_List_Tab)
     bpy.utils.register_class(SNA_OT_Image_List_Popup)
     bpy.utils.register_class(SNA_MT_No_Material_Choice)
     bpy.utils.register_class(SNA_OT_Texture_List)
@@ -2185,7 +2178,6 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Texture_List)
     bpy.utils.unregister_class(SNA_MT_No_Material_Choice)
     bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
-    bpy.utils.unregister_class(SNA_OT_List_Tab)
     bpy.utils.unregister_class(SNA_OT_Delete_Material)
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
