@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 32),
+    "version": (0, 0, 33),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1878,6 +1878,22 @@ def make_checker(W, H, seed=7):
     return out
 
 
+def _double_or_halve(op, key):
+    """Size arrows (as in Pixeluv): one step up from the last value doubles it, one step down
+    halves it; any other value (typed) is kept as it is."""
+    new = getattr(op, key)
+    old = getattr(op, key + "_prev")
+    if new == old + 1:
+        val = min(16384, old * 2)
+    elif new == old - 1 and old > 1:
+        val = max(1, old // 2)
+    else:
+        val = max(1, new)
+    setattr(op, key + "_prev", val)
+    if val != new:
+        setattr(op, key, val)        # runs this again with new == val: kept as is
+
+
 class SNA_OT_New_Image(bpy.types.Operator):
     """Blender's New Image, plus a Pixel Grid generated type (Pixeluv's 1-pixel checker)"""
     bl_idname = "sna.new_image"
@@ -1886,8 +1902,15 @@ class SNA_OT_New_Image(bpy.types.Operator):
 
     # Not SKIP_SAVE: like Blender's own New Image, the dialog remembers the last values
     name: bpy.props.StringProperty(name="Name", default="Untitled")
-    width: bpy.props.IntProperty(name="Width", default=1024, min=1, soft_max=16384, subtype='PIXEL')
-    height: bpy.props.IntProperty(name="Height", default=1024, min=1, soft_max=16384, subtype='PIXEL')
+    width: bpy.props.IntProperty(name="Width", default=256, min=1, max=16384, subtype='PIXEL',
+                                 description="Image width. The arrows halve / double it",
+                                 update=lambda self, ctx: _double_or_halve(self, "width"))
+    height: bpy.props.IntProperty(name="Height", default=256, min=1, max=16384, subtype='PIXEL',
+                                  description="Image height. The arrows halve / double it",
+                                  update=lambda self, ctx: _double_or_halve(self, "height"))
+    # last value of each size, to tell an arrow step (+1 / -1) from a typed value
+    width_prev: bpy.props.IntProperty(default=256, options={'HIDDEN'})
+    height_prev: bpy.props.IntProperty(default=256, options={'HIDDEN'})
     color: bpy.props.FloatVectorProperty(name="Color", subtype='COLOR_GAMMA', size=4, min=0.0, max=1.0,
                                          default=(0.0, 0.0, 0.0, 1.0))
     alpha: bpy.props.BoolProperty(name="Alpha", default=True)
@@ -1902,22 +1925,28 @@ class SNA_OT_New_Image(bpy.types.Operator):
     float_buffer: bpy.props.BoolProperty(name="32-bit Float", default=False)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=300)
+        self.width_prev, self.height_prev = self.width, self.height   # remembered values
+        return context.window_manager.invoke_props_dialog(self, width=420)
 
     def draw(self, context):
         layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        col = layout.column()
-        col.prop(self, "name")
-        col.prop(self, "width")
-        col.prop(self, "height")
-        sub = col.column()
-        sub.enabled = self.generated_type != 'PIXEL_GRID'     # the grid has its own colors
-        sub.prop(self, "color")
-        col.prop(self, "alpha")
-        col.prop(self, "generated_type")
-        col.prop(self, "float_buffer")
+        split = layout.split(factor=0.6)
+        # left: name and size (X and Y on one line)
+        left = split.column(align=True)
+        left.prop(self, "name", text="")
+        size = left.row(align=True)
+        size.prop(self, "width", text="X")
+        size.prop(self, "height", text="Y")
+        # right: color box and generated type
+        right = split.column(align=True)
+        color = right.row(align=True)
+        color.enabled = self.generated_type != 'PIXEL_GRID'   # the grid has its own colors
+        color.prop(self, "color", text="")
+        right.prop(self, "generated_type", text="")
+        # bottom: Alpha, then 32-bit Float to its right
+        flags = layout.row()
+        flags.prop(self, "alpha")
+        flags.prop(self, "float_buffer")
 
     def execute(self, context):
         pixel_grid = self.generated_type == 'PIXEL_GRID'
