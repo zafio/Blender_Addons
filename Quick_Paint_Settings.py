@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 27),
+    "version": (0, 0, 28),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1858,7 +1858,7 @@ class SNA_OT_Delete_Material(bpy.types.Operator):
         mat = bpy.data.materials.get(self.material_name)
         if mat is None:
             return {'CANCELLED'}
-        users = mat.users - (1 if mat.use_fake_user else 0)
+        users = real_users(mat)
         message = f"Delete '{mat.name}'?" + (f" It's used {users} time(s)." if users else "")
         wm = context.window_manager
         try:
@@ -1880,6 +1880,21 @@ class SNA_OT_Delete_Material(bpy.types.Operator):
                     area.tag_redraw()
         self.report({'INFO'}, f"Deleted {name}")
         return {'FINISHED'}
+
+
+def real_users(idblock):
+    """Users that actually use the data (the fake user has its own button)."""
+    return max(0, idblock.users - (1 if idblock.use_fake_user else 0))
+
+
+def draw_user_count(row, idblock):
+    """Narrow user count after the name; red at 0 (Blender drops it when the file is saved)."""
+    n = real_users(idblock)
+    sub = row.row(align=True)
+    sub.alignment = 'CENTER'
+    sub.ui_units_x = 1.3
+    sub.alert = n == 0 and not idblock.use_fake_user
+    sub.label(text=str(n))
 
 
 class SNA_OT_Image_List_Popup(bpy.types.Operator):
@@ -1931,6 +1946,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
                                   depress=(img == current))
                 op.image_name = img.name
+                draw_user_count(row, img)
                 op = row.operator("sna.add_image_node", text="", icon='NODETREE')
                 op.image_name = img.name
                 row.prop(img, "use_fake_user", text="",
@@ -1952,6 +1968,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
                               depress=(mat == current))
             op.material_name = mat.name
+            draw_user_count(row, mat)
             row.prop(mat, "use_fake_user", text="",
                      icon='FAKE_USER_ON' if mat.use_fake_user else 'FAKE_USER_OFF')
             op = row.operator("sna.delete_material", text="", icon='X')
