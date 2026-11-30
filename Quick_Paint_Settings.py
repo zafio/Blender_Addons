@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 30),
+    "version": (0, 0, 31),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1849,6 +1849,93 @@ class SNA_OT_Pick_Material(bpy.types.Operator):
         return result
 
 
+# Pixel Grid = Pixeluv's TD grid checker (same code as Pixeluv.make_checker, so both add-ons
+# make the identical image for a given size).
+# Light squares of the TD grid checker: share of each grey level 100..139 (measured on the
+# TD_GRID_128 texture: per-pixel noise, darker values rarer)
+CHECKER_LIGHT_HIST = (77, 91, 22, 46, 25, 75, 85, 36, 98, 46, 104, 65, 100, 81, 145, 75, 171, 97, 208, 94,
+                      208, 136, 206, 149, 364, 112, 289, 128, 295, 146, 398, 248, 421, 388, 199, 335, 171,
+                      361, 971, 926)
+
+
+def make_checker(W, H, seed=7):
+    """TD grid checker as an H x W x 4 float array (row 0 = bottom, like Blender's pixels):
+    1-pixel squares, dark (44-46, 41, 41) / light grey 100..139 with per-pixel noise. The same
+    size always gives the same image."""
+    import numpy as np
+    rng = np.random.default_rng(seed + 1000 * W + H)
+    hist = np.array(CHECKER_LIGHT_HIST, dtype=float)
+    light = 100 + rng.choice(len(hist), size=(H, W), p=hist / hist.sum())
+    dark_r = 44 + rng.integers(0, 3, size=(H, W))
+    yy, xx = np.mgrid[0:H, 0:W]
+    is_light = ((xx + yy) % 2) == 1
+    out = np.empty((H, W, 4), dtype=np.float32)
+    out[..., 0] = np.where(is_light, light, dark_r)
+    out[..., 1] = np.where(is_light, light, 41)
+    out[..., 2] = np.where(is_light, light, 41)
+    out[..., :3] /= 255.0
+    out[..., 3] = 1.0
+    return out
+
+
+class SNA_OT_New_Image(bpy.types.Operator):
+    """Blender's New Image, plus a Pixel Grid generated type (Pixeluv's 1-pixel checker)"""
+    bl_idname = "sna.new_image"
+    bl_label = "New Image"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    # Not SKIP_SAVE: like Blender's own New Image, the dialog remembers the last values
+    name: bpy.props.StringProperty(name="Name", default="Untitled")
+    width: bpy.props.IntProperty(name="Width", default=1024, min=1, soft_max=16384, subtype='PIXEL')
+    height: bpy.props.IntProperty(name="Height", default=1024, min=1, soft_max=16384, subtype='PIXEL')
+    color: bpy.props.FloatVectorProperty(name="Color", subtype='COLOR_GAMMA', size=4, min=0.0, max=1.0,
+                                         default=(0.0, 0.0, 0.0, 1.0))
+    alpha: bpy.props.BoolProperty(name="Alpha", default=True)
+    generated_type: bpy.props.EnumProperty(
+        name="Generated Type",
+        items=[('BLANK', "Blank", "Generate a blank image"),
+               ('UV_GRID', "UV Grid", "Generated grid to test UV mappings"),
+               ('COLOR_GRID', "Color Grid", "Generated improved UV grid to test UV mappings"),
+               ('PIXEL_GRID', "Pixel Grid", "1-pixel checker for pixel art (Pixeluv's TD grid), "
+                                            "packed into the .blend")],
+        default='BLANK')
+    float_buffer: bpy.props.BoolProperty(name="32-bit Float", default=False)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        col = layout.column()
+        col.prop(self, "name")
+        col.prop(self, "width")
+        col.prop(self, "height")
+        sub = col.column()
+        sub.enabled = self.generated_type != 'PIXEL_GRID'     # the grid has its own colors
+        sub.prop(self, "color")
+        sub.prop(self, "alpha")
+        col.prop(self, "generated_type")
+        col.prop(self, "float_buffer")
+
+    def execute(self, context):
+        pixel_grid = self.generated_type == 'PIXEL_GRID'
+        img = bpy.data.images.new(self.name, self.width, self.height,
+                                  alpha=self.alpha and not pixel_grid, float_buffer=self.float_buffer)
+        if pixel_grid:
+            img.pixels.foreach_set(make_checker(self.width, self.height).ravel())
+            img.pack()          # keep the pixels in the .blend (a generated image would regenerate)
+        else:
+            img.generated_type = self.generated_type
+            img.generated_color = self.color
+        space = _image_editor(context)
+        if space is not None:
+            show_in_image_editor(space, img)
+        self.report({'INFO'}, f"New image {img.name}")
+        return {'FINISHED'}
+
+
 class SNA_OT_New_Material(bpy.types.Operator):
     bl_idname = "sna.new_material"
     bl_label = "New Material"
@@ -1957,7 +2044,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 buttons.operator("sna.new_material", text="", icon='ADD')
                 self.draw_materials(context, layout)
             else:
-                buttons.operator("image.new", text="", icon='ADD')
+                buttons.operator("sna.new_image", text="", icon='ADD')
                 buttons.operator("image.open", text="", icon='FILE_FOLDER')
                 self.draw_images(context, layout)
 
@@ -2195,6 +2282,7 @@ def register():
     bpy.utils.register_class(SNA_OT_Add_Image_Node)
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
+    bpy.utils.register_class(SNA_OT_New_Image)
     bpy.utils.register_class(SNA_OT_New_Material)
     bpy.utils.register_class(SNA_OT_Delete_Material)
     bpy.utils.register_class(SNA_OT_Image_List_Popup)
@@ -2235,6 +2323,7 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
     bpy.utils.unregister_class(SNA_OT_Delete_Material)
     bpy.utils.unregister_class(SNA_OT_New_Material)
+    bpy.utils.unregister_class(SNA_OT_New_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
     bpy.utils.unregister_class(SNA_OT_Add_Image_Node)
