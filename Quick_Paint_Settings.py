@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 35),
+    "version": (0, 0, 36),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1894,22 +1894,38 @@ def _double_or_halve(op, key):
         setattr(op, key, val)        # runs this again with new == val: kept as is
 
 
+def _set_size(op, key, val):
+    setattr(op, key + "_prev", val)   # so that side's own update keeps it as typed
+    setattr(op, key, val)
+
+
 def _size_changed(op, key):
-    """X or Y changed: arrows double / halve; with Link XY the other side gets the same value."""
+    """X or Y changed: arrows double / halve. Link XY: the other side gets the same value.
+    Link Proportions: the other side is scaled by the same factor."""
+    old = getattr(op, key + "_prev")
     _double_or_halve(op, key)
-    if not op.link_xy:
-        return
     other = 'height' if key == 'width' else 'width'
     val = getattr(op, key)
-    if getattr(op, other) != val:
-        setattr(op, other + "_prev", val)   # so the other side's update keeps it as typed
-        setattr(op, other, val)
+    if op.link_xy:
+        if getattr(op, other) != val:
+            _set_size(op, other, val)
+    elif op.link_proportions and old > 0 and val != old:
+        scaled = max(1, min(16384, round(getattr(op, other) * val / old)))
+        if getattr(op, other) != scaled:
+            _set_size(op, other, scaled)
 
 
 def _link_xy_changed(op, context):
-    if op.link_xy and op.height != op.width:
-        op.height_prev = op.width
-        op.height = op.width
+    if op.link_xy:
+        if op.link_proportions:
+            op.link_proportions = False
+        if op.height != op.width:
+            _set_size(op, "height", op.width)
+
+
+def _link_proportions_changed(op, context):
+    if op.link_proportions and op.link_xy:
+        op.link_xy = False
 
 
 class SNA_OT_New_Image(bpy.types.Operator):
@@ -1927,6 +1943,10 @@ class SNA_OT_New_Image(bpy.types.Operator):
                                   description="Image height. The arrows halve / double it",
                                   update=lambda self, ctx: _size_changed(self, "height"))
     # last value of each size, to tell an arrow step (+1 / -1) from a typed value
+    link_proportions: bpy.props.BoolProperty(
+        name="Link Proportions", default=False,
+        description="Changing X or Y scales the other by the same factor (keeps the aspect ratio)",
+        update=_link_proportions_changed)
     link_xy: bpy.props.BoolProperty(name="Link XY", default=False,
                                     description="Changing X or Y changes the other to the same value",
                                     update=_link_xy_changed)
@@ -1959,7 +1979,9 @@ class SNA_OT_New_Image(bpy.types.Operator):
         size = left.row(align=True)
         size.prop(self, "width", text="X")
         size.prop(self, "height", text="Y")
-        left.prop(self, "link_xy")
+        links = left.row()
+        links.prop(self, "link_proportions")
+        links.prop(self, "link_xy")
         # right: color box and generated type
         right = split.column(align=True)
         color = right.row(align=True)
