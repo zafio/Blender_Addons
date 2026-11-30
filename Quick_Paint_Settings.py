@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 22),
+    "version": (0, 0, 23),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1457,6 +1457,7 @@ class SNA_OT_Call_Paint_Popup(bpy.types.Operator):
 IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
 NO_MATERIAL_MENU_ID = "SNA_MT_No_Material_Choice"
 _pending_pick = {"image": ""}   # image waiting for the Single Image / Material answer
+_list_origin = {"xy": None}     # where the image list opened (its top): the question opens there
 
 
 def _image_editor(context):
@@ -1584,6 +1585,42 @@ def make_active_paint_node(mat, node):
         mat.paint_active_slot = images.index(node.image)
 
 
+def refresh_after_pick(context, mats, objs, image):
+    """Make the 3D View show the change right away: tag the materials / objects for update,
+    let Blender rebuild the paint slots (re-setting the Texture Slots mode does that for the
+    active object), point the active slot at the image and redraw the editors."""
+    for mat in mats:
+        for data in (getattr(mat, "node_tree", None), mat):
+            if data is not None:
+                try:
+                    data.update_tag()
+                except Exception:
+                    pass
+    for obj in objs:
+        try:
+            obj.update_tag()
+        except Exception:
+            pass
+    if context.mode == 'PAINT_TEXTURE':
+        ip = context.scene.tool_settings.image_paint
+        try:
+            ip.mode = ip.mode            # Blender refreshes the active object's paint slots here
+        except Exception:
+            pass
+        active = _paint_obj(context)
+        mat = active.active_material if active is not None else None
+        if mat is not None:
+            images = list(mat.texture_paint_images)
+            if image in images and mat.paint_active_slot != images.index(image):
+                mat.paint_active_slot = images.index(image)
+    for window in context.window_manager.windows:
+        if window.screen is None:
+            continue
+        for area in window.screen.areas:
+            if area.type in {'VIEW_3D', 'IMAGE_EDITOR', 'NODE_EDITOR'}:
+                area.tag_redraw()
+
+
 class SNA_OT_Pick_Image(bpy.types.Operator):
     bl_idname = "sna.pick_image"
     bl_label = "Use Image"
@@ -1634,17 +1671,19 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
             remember_paint_texture(context, -1, image)
         else:
             added = unwired = 0
-            done = set()
+            done, mats = set(), []
             for obj in objs:
                 mat = obj.active_material
                 if mat is None or mat.name in done:
                     continue
                 done.add(mat.name)
+                mats.append(mat)
                 node, new = ensure_image_node(mat, image)
                 added += new
                 if not wire_to_base_color(mat, node):
                     unwired += 1
                 make_active_paint_node(mat, node)
+            refresh_after_pick(context, mats, objs, image)
             active = _paint_obj(context)
             if active is not None and active.active_material is not None:
                 remember_paint_texture(context, active.active_material_index, image)
@@ -1670,7 +1709,9 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
             def ask():
                 with bpy.context.temp_override(window=window, area=area, region=region):
                     bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
-            close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
+            # put the cursor back where the list opened, so the question shows at its top
+            x, y = _list_origin["xy"] or (event.mouse_x, event.mouse_y)
+            close_popup_by_cursor(window, x, y, then=ask)
             return {'CANCELLED'}
         if 'FINISHED' in result and window:
             close_popup_by_cursor(window, event.mouse_x, event.mouse_y)
@@ -1739,6 +1780,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):
+        _list_origin["xy"] = (event.mouse_x, event.mouse_y)
         return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
 
     def execute(self, context):
