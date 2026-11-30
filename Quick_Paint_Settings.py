@@ -2,10 +2,11 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 19),
+    "version": (0, 0, 20),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
-                "Texture Paint: Shift+Tab texture list, Shift+Q swap last two. "
+                "Texture Paint: Shift+Tab texture list (Tab: all images), Shift+Q swap last two. "
+                "Image Editor: Shift+Tab image list. "
                 "Blend pie: RMB, Shift+X swap blend, Alt+X black & white, Alt+R reload painted image",
     "warning": "",
     "wiki_url": "",
@@ -1183,6 +1184,12 @@ class SNA_OT_Set_Paint_Texture(bpy.types.Operator):
         remember_paint_texture(context, self.material_index, image)
         return {'FINISHED'}
 
+    def invoke(self, context, event):
+        result = self.execute(context)
+        if 'FINISHED' in result and context.window:
+            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        return result
+
 
 class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
     bl_idname = "sna.swap_paint_texture"
@@ -1248,7 +1255,7 @@ class SNA_PT_Paint_Texture_List(bpy.types.Panel):
                                       icon_value=layout.icon(img), depress=active)
                     op.material_index = mat_index
                     op.image_name = img.name
-            layout.label(text="Shift+Q: swap last two picks")
+            layout.label(text="Tab: all images   Shift+Q: swap last two")
         except Exception as exc:
             print(str(exc) + " | Error in Paint Textures panel")
 
@@ -1443,9 +1450,9 @@ class SNA_OT_Brush_Settings_Popup(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def close_popup_by_cursor(window, x, y):
+def close_popup_by_cursor(window, x, y, then=None):
     """Close a popup that closes on mouse-away: move the cursor to the far window corner
-    (Blender sees the mouse leave the popup and closes it), then put it back."""
+    (Blender sees the mouse leave the popup and closes it), then put it back and call `then`."""
     far_x = 0 if x > window.width / 2 else window.width - 1
     far_y = 0 if y > window.height / 2 else window.height - 1
     window.cursor_warp(far_x, far_y)
@@ -1453,8 +1460,10 @@ def close_popup_by_cursor(window, x, y):
     def put_back():
         try:
             window.cursor_warp(x, y)
-        except (ReferenceError, RuntimeError):
-            pass
+            if then is not None:
+                then()
+        except (ReferenceError, RuntimeError) as exc:
+            print(str(exc) + " | Quick Paint Settings: popup switch failed")
         return None
     bpy.app.timers.register(put_back, first_interval=0.05)
 
@@ -1511,6 +1520,232 @@ class SNA_OT_Call_Paint_Popup(bpy.types.Operator):
         return {'PASS_THROUGH'}
 
 
+###############   IMAGE LIST (Shift+Tab in the Image Editor, or Tab inside the paint list)
+# Both texture lists are mouse-away popups (invoke_popup) so the add-on can close them
+# (close_popup_by_cursor): picking closes the list, and Tab swaps the paint list for this one.
+TEXTURE_POPUP_WIDTH = 240   # px (12 UI units, like the old Shift+Tab popover)
+IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
+
+
+def _image_editor(context):
+    space = context.space_data
+    return space if space is not None and space.type == 'IMAGE_EDITOR' else None
+
+
+def browse_images():
+    return [img for img in bpy.data.images if img.type not in NON_PAINT_IMAGE_TYPES]
+
+
+def show_in_image_editor(space, image):
+    """Show `image` in this Image Editor, keeping its pin state (Blender auto-pins on assign)."""
+    if space.image == image:
+        return
+    pinned = getattr(space, "use_image_pin", False)
+    space.image = image
+    if hasattr(space, "use_image_pin") and space.use_image_pin != pinned:
+        space.use_image_pin = pinned
+
+
+def find_paint_slot(context, image):
+    """(material_index, image) when `image` can be painted on here, else None."""
+    if _uses_material_slots(context):
+        for i, slot in enumerate(_paint_obj(context).material_slots):
+            mat = slot.material
+            if mat is not None and image in list(mat.texture_paint_images):
+                return (i, image)
+        return None
+    if context.mode == 'PAINT_TEXTURE':
+        return (-1, image)
+    return None
+
+
+def _ui_scale(context):
+    try:
+        return float(context.preferences.view.ui_scale)
+    except Exception:
+        return 1.0
+
+
+class SNA_OT_Pick_Image(bpy.types.Operator):
+    bl_idname = "sna.pick_image"
+    bl_label = "Show Image"
+    bl_description = ("Image Editor: show this image. 3D View: paint on it if it's a paint slot "
+                      "of the object (else it's only shown in the Image Editor)")
+    bl_options = {'REGISTER'}
+
+    image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        image = bpy.data.images.get(self.image_name)
+        if image is None:
+            self.report({'WARNING'}, f"Image '{self.image_name}' not found")
+            return {'CANCELLED'}
+        space = _image_editor(context)
+        if space is not None:
+            show_in_image_editor(space, image)      # in Paint mode, also what this editor paints on
+            context.area.tag_redraw()
+            return {'FINISHED'}
+        slot = find_paint_slot(context, image)
+        if slot is not None and set_paint_texture(context, *slot):
+            remember_paint_texture(context, *slot)
+            return {'FINISHED'}
+        sync_image_editors(context, current_paint_texture(context)[1], image)
+        self.report({'INFO'}, f"'{image.name}' isn't a paint slot of this object: shown in the "
+                              f"Image Editor only")
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        result = self.execute(context)
+        if 'FINISHED' in result and context.window:
+            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
+        return result
+
+
+class SNA_OT_Delete_Image(bpy.types.Operator):
+    bl_idname = "sna.delete_image"
+    bl_label = "Delete Image"
+    bl_description = "Delete this image from the file (it's removed from every material and editor using it)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        image = bpy.data.images.get(self.image_name)
+        if image is None:
+            return {'CANCELLED'}
+        message = f"Delete '{image.name}'?"
+        if image.is_dirty:
+            message += " Its unsaved painting will be lost."
+        wm = context.window_manager
+        try:
+            return wm.invoke_confirm(self, event, title="Delete Image", message=message,
+                                     confirm_text="Delete", icon='WARNING')
+        except TypeError:       # older signature without title / message
+            return wm.invoke_confirm(self, event)
+
+    def execute(self, context):
+        image = bpy.data.images.get(self.image_name)
+        if image is None:
+            self.report({'WARNING'}, f"Image '{self.image_name}' not found")
+            return {'CANCELLED'}
+        name = image.name
+        bpy.data.images.remove(image)
+        if context.screen:
+            for area in context.screen.areas:
+                area.tag_redraw()
+        self.report({'INFO'}, f"Deleted {name}")
+        return {'FINISHED'}
+
+
+class SNA_OT_Image_List_Popup(bpy.types.Operator):
+    """All images, with fake user / delete per image and New / Open at the top"""
+    bl_idname = "sna.image_list_popup"
+    bl_label = "Images"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
+
+    def execute(self, context):
+        return {'FINISHED'}
+
+    def draw(self, context):
+        layout = self.layout
+        try:
+            header = layout.row()
+            header.label(text="Images", icon='IMAGE_DATA')
+            buttons = header.row(align=True)
+            buttons.alignment = 'RIGHT'
+            buttons.operator("image.new", text="", icon='ADD')
+            buttons.operator("image.open", text="", icon='FILE_FOLDER')
+
+            images = browse_images()
+            if not images:
+                layout.label(text="No images", icon='INFO')
+                return
+            space = _image_editor(context)
+            current = space.image if space is not None else current_paint_texture(context)[1]
+            col = layout.column(align=True)
+            for img in images:
+                row = col.row(align=True)
+                op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
+                                  depress=(img == current))
+                op.image_name = img.name
+                row.prop(img, "use_fake_user", text="",
+                         icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
+                op = row.operator("sna.delete_image", text="", icon='X')
+                op.image_name = img.name
+        except Exception as exc:
+            print(str(exc) + " | Error in Images popup")
+
+
+class SNA_OT_Paint_Texture_Popup(bpy.types.Operator):
+    """The Shift+Tab paint texture list (Tab while it's open switches to all images)"""
+    bl_idname = "sna.paint_texture_popup"
+    bl_label = "Paint Textures"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=TEXTURE_POPUP_WIDTH)
+
+    def execute(self, context):
+        return {'FINISHED'}
+
+    def draw(self, context):
+        SNA_PT_Paint_Texture_List.draw(self, context)
+
+
+class SNA_OT_Texture_List(bpy.types.Operator):
+    """Shift+Tab: Image Editor outside Paint mode -> all images; painting -> paint texture list,
+    where Tab switches to all images"""
+    bl_idname = "sna.texture_list"
+    bl_label = "Texture List"
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        return is_texture_paint(context) or _image_editor(context) is not None
+
+    def invoke(self, context, event):
+        if _image_editor(context) is not None and not image_editor_painting(context):
+            bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
+            return {'FINISHED'}
+        if not is_texture_paint(context):
+            return {'PASS_THROUGH'}
+        bpy.ops.sna.paint_texture_popup('INVOKE_DEFAULT')
+        # Watch for Tab. Added after the popup, so this handler sees keys before the popup does.
+        groups = list_paint_textures(context)
+        rows = sum(len(images) + (1 if len(groups) > 1 else 0) for _, _, images in groups) + 2
+        scale = _ui_scale(context)
+        # Farther than this from where it opened, the mouse has left the popup (so it's closed)
+        self._reach = math.hypot(TEXTURE_POPUP_WIDTH * scale, rows * 22 * scale) + 40 * scale
+        self._xy = (event.mouse_x, event.mouse_y)
+        self._t0 = time.monotonic()
+        self._win, self._area, self._region = context.window, context.area, context.region
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _open_image_list(self):
+        with bpy.context.temp_override(window=self._win, area=self._area, region=self._region):
+            bpy.ops.sna.image_list_popup('INVOKE_DEFAULT')
+
+    def modal(self, context, event):
+        if event.type == 'TAB' and event.value == 'PRESS':
+            if getattr(event, "is_repeat", False):
+                return {'RUNNING_MODAL'}
+            close_popup_by_cursor(self._win, event.mouse_x, event.mouse_y, then=self._open_image_list)
+            return {'FINISHED'}
+        if event.value == 'PRESS' and event.type in {'LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE', 'ESC',
+                                                     'RET', 'NUMPAD_ENTER'}:
+            return {'FINISHED', 'PASS_THROUGH'}     # picked / clicked away / cancelled
+        if event.type == 'MOUSEMOVE' and math.hypot(event.mouse_x - self._xy[0],
+                                                    event.mouse_y - self._xy[1]) > self._reach:
+            return {'FINISHED', 'PASS_THROUGH'}     # mouse left: the popup has closed
+        if event.type == 'WINDOW_DEACTIVATE' or time.monotonic() - self._t0 > 300.0:
+            return {'FINISHED', 'PASS_THROUGH'}
+        return {'PASS_THROUGH'}
+
+
 def _new_popup_item(km, typ, panel, keep_open=True, **mods):
     kmi = km.keymap_items.new("sna.call_paint_popup", type=typ, value="PRESS", **mods)
     kmi.properties.panel = panel
@@ -1533,8 +1768,7 @@ def register_keys_paint_textures():
         if tag == "IP":
             addon_keymaps[f'{tag}_S'] = (km, _new_popup_item(km, "S", brush_panel))
         if tag != "VP":
-            kmi = _new_popup_item(km, "TAB", "SNA_PT_Paint_Texture_List", keep_open=False, shift=True)
-            kmi.properties.texture_only = True
+            kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
             addon_keymaps[f'{tag}_TEXLIST'] = (km, kmi)
             kmi = km.keymap_items.new("sna.swap_paint_texture", type="Q", value="PRESS", shift=True)
             addon_keymaps[f'{tag}_TEXSWAP'] = (km, kmi)
@@ -1551,6 +1785,10 @@ def register_keys_paint_textures():
             # Blender's own Alt+R through in the Image Editor)
             kmi = km.keymap_items.new("sna.reload_paint_image", type="R", value="PRESS", alt=True)
             addon_keymaps[f'{tag}_RELOAD'] = (km, kmi)
+    # UV Editor (edit mode) keymap is checked before "Image": Shift+Tab image list there too
+    km = kc.keymaps.new(name="UV Editor", space_type="EMPTY")
+    kmi = km.keymap_items.new("sna.texture_list", type="TAB", value="PRESS", shift=True)
+    addon_keymaps['UV_TEXLIST'] = (km, kmi)
 
 
 ###############   REGISTER ICONS
@@ -1649,6 +1887,11 @@ def register():
     bpy.utils.register_class(SNA_PT_Paint_Texture_List)
     bpy.utils.register_class(SNA_OT_Brush_Settings_Popup)
     bpy.utils.register_class(SNA_OT_Call_Paint_Popup)
+    bpy.utils.register_class(SNA_OT_Pick_Image)
+    bpy.utils.register_class(SNA_OT_Delete_Image)
+    bpy.utils.register_class(SNA_OT_Image_List_Popup)
+    bpy.utils.register_class(SNA_OT_Paint_Texture_Popup)
+    bpy.utils.register_class(SNA_OT_Texture_List)
     bpy.utils.register_class(SNA_OT_Set_Blend_Mode)
     bpy.utils.register_class(SNA_OT_Swap_Blend_Mode)
     bpy.utils.register_class(SNA_OT_Reset_Paint_Colors)
@@ -1679,6 +1922,11 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Reset_Paint_Colors)
     bpy.utils.unregister_class(SNA_OT_Swap_Blend_Mode)
     bpy.utils.unregister_class(SNA_OT_Set_Blend_Mode)
+    bpy.utils.unregister_class(SNA_OT_Texture_List)
+    bpy.utils.unregister_class(SNA_OT_Paint_Texture_Popup)
+    bpy.utils.unregister_class(SNA_OT_Image_List_Popup)
+    bpy.utils.unregister_class(SNA_OT_Delete_Image)
+    bpy.utils.unregister_class(SNA_OT_Pick_Image)
     bpy.utils.unregister_class(SNA_OT_Call_Paint_Popup)
     bpy.utils.unregister_class(SNA_OT_Brush_Settings_Popup)
     bpy.utils.unregister_class(SNA_PT_Paint_Texture_List)
