@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 43),
+    "version": (0, 0, 45),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -20,6 +20,7 @@ from bpy.utils import previews
 import os
 import math
 import time
+import array
 from bpy.app.handlers import persistent
 
 
@@ -1477,6 +1478,46 @@ def has_material(obj):
     return any(slot.material is not None for slot in obj.material_slots)
 
 
+def fallback_material_index(obj):
+    """Slot to use when the active slot is empty: the first slot with a material that faces
+    use, else the first slot with a material; None when every slot is empty."""
+    with_mat = [i for i, slot in enumerate(obj.material_slots) if slot.material is not None]
+    if not with_mat:
+        return None
+    used = set()
+    try:
+        polys = obj.data.polygons
+        indices = array.array('i', [0]) * len(polys)
+        polys.foreach_get("material_index", indices)
+        used = set(indices)
+    except Exception:
+        pass
+    return next((i for i in with_mat if i in used), with_mat[0])
+
+
+def effective_material(obj):
+    """The active material, or (active slot empty) the one a pick would switch to."""
+    if obj is None:
+        return None
+    mat = obj.active_material
+    if mat is not None:
+        return mat
+    i = fallback_material_index(obj)
+    return obj.material_slots[i].material if i is not None else None
+
+
+def ensure_active_slot(obj):
+    """Active slot empty but another slot has a material: make that slot active (Blender can't
+    paint on an empty slot). Returns the material switched to, else None."""
+    if obj.active_material is not None:
+        return None
+    i = fallback_material_index(obj)
+    if i is None:
+        return None
+    obj.active_material_index = i
+    return obj.material_slots[i].material
+
+
 def ensure_image_node(mat, image):
     """The material's Image Texture node showing `image`, added (below the others) if missing."""
     if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
@@ -1522,7 +1563,7 @@ def wire_to_base_color(mat, node):
 
 def active_material_image(obj):
     """Image of the active Image Texture node / paint slot of the object's active material."""
-    mat = obj.active_material if obj is not None else None
+    mat = effective_material(obj)
     if mat is None or getattr(mat, "node_tree", None) is None:
         return None
     node = mat.node_tree.nodes.active
@@ -1645,6 +1686,12 @@ def apply_image(context, image, no_material='ASK', material_name=""):
             else:
                 for obj in missing:
                     new_material_for(obj, image)
+            if material:
+                for obj in objs:
+                    switched = ensure_active_slot(obj)
+                    if switched is not None:
+                        notes.append(f"{obj.name}: the active material slot was empty, "
+                                     f"switched to '{switched.name}'")
         if not material:
             ip.canvas = image
         else:
@@ -1775,15 +1822,14 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
-        return obj is not None and obj.active_material is not None
+        return effective_material(context.active_object) is not None
 
     def execute(self, context):
         image = bpy.data.images.get(self.image_name)
         if image is None:
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
-        mat = context.active_object.active_material
+        mat = effective_material(context.active_object)
         node, new = ensure_image_node(mat, image)
         for n in mat.node_tree.nodes:
             n.select = n == node              # selected (not made active: the paint slot stays)
