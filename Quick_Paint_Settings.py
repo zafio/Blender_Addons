@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 44),
+    "version": (0, 0, 43),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -2179,94 +2179,6 @@ def draw_user_count(row, idblock, operator, prop, selected=False):
     setattr(op, prop, idblock.name)
 
 
-# The selected row is drawn with toggle buttons (always "on") so it gets the theme's toggle
-# selection color (the green accent of the tabs); a pressed operator button gets the regular
-# button color instead (light grey). Clicking one runs its action through the property's setter.
-_selected_row = {"kind": "", "name": ""}
-
-
-def _run_soon(call):
-    """Run an operator call right after the click (outside the property setter), in the area
-    the list was opened from."""
-    ctx = bpy.context
-    window, area = ctx.window, ctx.area
-    region = None
-    if area is not None:
-        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-
-    def run():
-        try:
-            with bpy.context.temp_override(window=window, area=area, region=region):
-                call()
-        except Exception as exc:
-            print(str(exc) + " | Quick Paint Settings: list action failed")
-        return None
-    bpy.app.timers.register(run, first_interval=0.01)
-
-
-def _sel_action(action):
-    def setter(self, value):
-        kind, name = _selected_row["kind"], _selected_row["name"]
-        if not name:
-            return
-        image = kind == 'IMAGE'
-        if action == 'RENAME':
-            self.qps_renaming = f"{kind}:{name}"
-        elif action == 'USERS':
-            if image:
-                _run_soon(lambda: bpy.ops.sna.single_user_image('EXEC_DEFAULT', image_name=name))
-            else:
-                _run_soon(lambda: bpy.ops.sna.single_user_material('EXEC_DEFAULT', material_name=name))
-        elif action == 'NODE':
-            _run_soon(lambda: bpy.ops.sna.add_image_node('EXEC_DEFAULT', image_name=name))
-        elif action == 'FAKE':
-            _run_soon(lambda: bpy.ops.sna.toggle_fake_user('EXEC_DEFAULT', kind=kind, name=name))
-        elif action == 'DELETE':
-            if image:
-                _run_soon(lambda: bpy.ops.sna.delete_image('INVOKE_DEFAULT', image_name=name))
-            else:
-                _run_soon(lambda: bpy.ops.sna.delete_material('INVOKE_DEFAULT', material_name=name))
-    return setter
-
-
-SELECTED_ROW_PROPS = {
-    "qps_sel_name": ('RENAME', "Selected (click to rename)"),
-    "qps_sel_users": ('USERS', "Users. Click: single-user copy for this editor / the selected objects"),
-    "qps_sel_node": ('NODE', "Add as an Image Texture node to the active object's material"),
-    "qps_sel_fake": ('FAKE', "Fake user: keep it even if nothing uses it"),
-    "qps_sel_delete": ('DELETE', "Delete it from the file"),
-}
-
-
-def register_selected_row_props():
-    for key, (action, desc) in SELECTED_ROW_PROPS.items():
-        setattr(bpy.types.WindowManager, key, bpy.props.BoolProperty(
-            name="", description=desc, get=lambda self: True, set=_sel_action(action)))
-
-
-def unregister_selected_row_props():
-    for key in SELECTED_ROW_PROPS:
-        if hasattr(bpy.types.WindowManager, key):
-            delattr(bpy.types.WindowManager, key)
-
-
-def draw_selected_row(row, layout, wm, idblock, kind):
-    """The selected item's row, all toggles (theme toggle color)."""
-    _selected_row["kind"], _selected_row["name"] = kind, idblock.name
-    row.prop(wm, "qps_sel_name", text=idblock.name, icon_value=layout.icon(idblock), toggle=True)
-    n = real_users(idblock)
-    sub = row.row(align=True)
-    sub.ui_units_x = 1.3
-    sub.enabled = n > 1
-    sub.alert = n == 0 and not idblock.use_fake_user
-    sub.prop(wm, "qps_sel_users", text=str(n), toggle=True)
-    if kind == 'IMAGE':
-        row.prop(wm, "qps_sel_node", text="", icon='NODETREE', toggle=True)
-    row.prop(wm, "qps_sel_fake", text="", toggle=True,
-             icon='FAKE_USER_ON' if idblock.use_fake_user else 'FAKE_USER_OFF')
-    row.prop(wm, "qps_sel_delete", text="", icon='X', toggle=True)
-
-
 def draw_row_tail(row, idblock, kind, selected):
     """Fake user and delete buttons of a list row. Pressed when the row is the selected one, so
     the whole row shows the selection color (fake user: its icon shows the on / off state)."""
@@ -2439,12 +2351,8 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             space = _image_editor(context)
             current = space.image if space is not None else current_image(context)
             col = layout.column(align=True)
-            wm = context.window_manager
             for img in images:
                 row = col.row(align=True)
-                if img == current and renaming != f"IMAGE:{img.name}":
-                    draw_selected_row(row, layout, wm, img, 'IMAGE')
-                    continue
                 if renaming == f"IMAGE:{img.name}":
                     field = row.row(align=True)
                     field.activate_init = True        # typing starts right away
@@ -2468,12 +2376,8 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
         obj = _paint_obj(context)
         current = obj.active_material if obj is not None else None
         col = layout.column(align=True)
-        wm = context.window_manager
         for mat in mats:
             row = col.row(align=True)
-            if mat == current and renaming != f"MATERIAL:{mat.name}":
-                draw_selected_row(row, layout, wm, mat, 'MATERIAL')
-                continue
             if renaming == f"MATERIAL:{mat.name}":
                 field = row.row(align=True)
                 field.activate_init = True            # typing starts right away
@@ -2619,7 +2523,6 @@ def sn_register_properties():
         get=get_bg_gradient,
         set=set_bg_gradient
     )
-    register_selected_row_props()
     bpy.types.WindowManager.qps_renaming = bpy.props.StringProperty(
         name="Renaming", description="Shift+Tab list row being renamed (Ctrl+click on a name)",
         default="")
@@ -2643,7 +2546,6 @@ def sn_unregister_properties():
         del bpy.types.WindowManager.qps_list_materials
     if hasattr(bpy.types.WindowManager, "qps_renaming"):
         del bpy.types.WindowManager.qps_renaming
-    unregister_selected_row_props()
     if hasattr(bpy.types.Scene, "rand_hue"):
         del bpy.types.Scene.rand_hue
     if hasattr(bpy.types.Scene, "rand_sat"):
