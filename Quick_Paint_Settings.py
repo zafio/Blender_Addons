@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 42),
+    "version": (0, 0, 43),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1614,9 +1614,11 @@ def current_image(context):
     return context.scene.tool_settings.image_paint.canvas
 
 
-def apply_image(context, image, no_material='ASK'):
+def apply_image(context, image, no_material='ASK', material_name=""):
     """What picking `image` does here. Returns ('ASK', []) when objects have no material and
-    no_material is 'ASK', else ('DONE', notes)."""
+    no_material is 'ASK', else ('DONE', notes). Objects with no material get: 'IMAGE' Single
+    Image mode, 'MATERIAL' a new material named after them, 'EXISTING' the material
+    `material_name`."""
     notes = []
     space = _image_editor(context)
     if picks_affect_objects(context):
@@ -1630,9 +1632,16 @@ def apply_image(context, image, no_material='ASK'):
             missing = [o for o in objs if not has_material(o)]
             if missing and no_material == 'ASK':
                 return 'ASK', []
+            existing = bpy.data.materials.get(material_name) if no_material == 'EXISTING' else None
             if missing and no_material == 'IMAGE':
                 ip.mode = 'IMAGE'
                 material = False
+            elif missing and existing is not None:
+                for obj in missing:            # the chosen material; the image node is added below
+                    if len(obj.material_slots) == 0:
+                        obj.data.materials.append(existing)
+                    else:
+                        obj.active_material = existing
             else:
                 for obj in missing:
                     new_material_for(obj, image)
@@ -1682,8 +1691,10 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
     no_material: bpy.props.EnumProperty(
-        items=[('ASK', "Ask", ""), ('IMAGE', "Single Image", ""), ('MATERIAL', "Material", "")],
+        items=[('ASK', "Ask", ""), ('IMAGE', "Single Image", ""), ('MATERIAL', "Material", ""),
+               ('EXISTING', "Existing Material", "")],
         default='ASK', options={'SKIP_SAVE'})
+    material_name: bpy.props.StringProperty(options={'SKIP_SAVE'})   # for 'EXISTING'
 
     def execute(self, context):
         self._needs_choice = False
@@ -1691,7 +1702,7 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
         if image is None:
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
-        status, notes = apply_image(context, image, self.no_material)
+        status, notes = apply_image(context, image, self.no_material, self.material_name)
         if status == 'ASK':
             self._needs_choice = True
             return {'CANCELLED'}
@@ -1731,15 +1742,26 @@ class SNA_MT_No_Material_Choice(bpy.types.Menu):
         layout = self.layout
         name = _pending_pick["image"]
         missing = [o.name for o in paint_target_objects(context) if not has_material(o)]
-        who = missing[0] if len(missing) == 1 else f"{len(missing)} objects"
-        layout.label(text=f"{who}: no material. Paint '{name}' as:")
+        if len(missing) == 1:
+            layout.label(text=f"{missing[0]}  has no material.")
+        else:
+            layout.label(text=f"{len(missing)} objects have no material.")
+        layout.label(text=f"Paint '{name}' as:")
         op = layout.operator("sna.pick_image", text="Single Image", icon='IMAGE_DATA')
         op.image_name = name
         op.no_material = 'IMAGE'
-        op = layout.operator("sna.pick_image", text="Material (new, named after the object)",
-                             icon='MATERIAL')
+        op = layout.operator("sna.pick_image", text="New material", icon='MATERIAL')
         op.image_name = name
         op.no_material = 'MATERIAL'
+        # or one of the existing materials (the image is added there as the active node)
+        mats = [m for m in bpy.data.materials if not getattr(m, "is_grease_pencil", False)]
+        if mats:
+            layout.separator()
+            for mat in mats:
+                op = layout.operator("sna.pick_image", text=mat.name, icon_value=layout.icon(mat))
+                op.image_name = name
+                op.no_material = 'EXISTING'
+                op.material_name = mat.name
 
 
 class SNA_OT_Add_Image_Node(bpy.types.Operator):
