@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 3, 0),
+    "version": (2, 4, 0),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -105,6 +105,67 @@ def _on_obj_wire_color_update(self, context):
     for obj in objs:
         obj.color = (r, g, b, obj.color[3])
     space.shading.wireframe_color_type = 'OBJECT'
+
+
+# ---- Matcap box: the current matcap, click = grid of every matcap
+DEFAULT_MATCAP = 'clay_brown.exr'
+_matcap = {"name": DEFAULT_MATCAP}   # matcap shown in the box / used by Matcap outside matcap mode
+_matcap_items = []                   # Blender needs the enum items kept alive
+
+
+def _matcaps():
+    try:
+        lights = bpy.context.preferences.studio_lights
+    except AttributeError:
+        return []
+    return [sl for sl in lights if sl.type == 'MATCAP']
+
+
+def _matcap_enum_items(self, context):
+    _matcap_items.clear()
+    for i, sl in enumerate(_matcaps()):
+        label = sl.name.rsplit('.', 1)[0].replace('_', ' ')
+        _matcap_items.append((sl.name, label, sl.name, sl.icon_id, i))
+    if not _matcap_items:
+        _matcap_items.append(('NONE', "No matcaps", "", 0, 0))
+    return _matcap_items
+
+
+def _current_matcap(space):
+    """The viewport's matcap when it shows one, else the last one picked here."""
+    shading = getattr(space, "shading", None)
+    if shading is not None and shading.light == 'MATCAP':
+        _matcap["name"] = shading.studio_light
+    return _matcap["name"]
+
+
+def _get_matcap(self):
+    name = _current_matcap(bpy.context.space_data)
+    for i, sl in enumerate(_matcaps()):
+        if sl.name == name:
+            return i
+    return 0
+
+
+def _set_matcap(self, value):
+    lights = _matcaps()
+    if not 0 <= value < len(lights):
+        return
+    _matcap["name"] = lights[value].name
+    space = bpy.context.space_data
+    if space is not None and space.type == 'VIEW_3D':
+        _use_matcap(space)
+
+
+def _use_matcap(space):
+    space.shading.type = 'SOLID'
+    space.shading.light = 'MATCAP'
+    space.shading.color_type = 'MATERIAL'
+    space.overlay.show_wireframes = False  # leave WireSolid
+    try:
+        space.shading.studio_light = _matcap["name"]
+    except TypeError:
+        pass  # matcap not available in this install: keep the current one
 
 
 class _ShadingOperator(bpy.types.Operator):
@@ -197,14 +258,7 @@ class SNA_OT_Set_Matcap_94Fb0(_ShadingOperator):
     bl_description = "Set Matcap lighting"
 
     def apply(self, space):
-        space.shading.type = 'SOLID'
-        space.shading.light = 'MATCAP'
-        space.shading.color_type = 'MATERIAL'
-        try:
-            space.shading.studio_light = 'clay_brown.exr'
-        except TypeError:
-            # Matcap not available in this install; keep the current one.
-            pass
+        _use_matcap(space)   # the matcap shown in the box (clay brown until one is picked)
 
 
 class SNA_OT_Set_Wireframe_Shad_5Cd18(_ShadingOperator):
@@ -340,6 +394,9 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         row.operator('sna.set_solid_shad_a809d', text='Solid')
         row.operator('sna.set_solid_vcol_75d4a', text='SVcol')
         row.operator('sna.set_matcap_94fb0', text='Matcap')
+        # Box with the current matcap; click: every matcap to pick from
+        box = row.row(align=True)
+        box.template_icon_view(wm, "sna_matcap", show_labels=True, scale=1.5, scale_popup=5.0)
 
         # South: background, theme on top, custom (with its color) below
         col = pie.column(align=True)
@@ -426,6 +483,9 @@ def register():
         name="Background Color", description="Custom viewport background color",
         subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.05, 0.05, 0.05),
         update=_on_bg_color_update)
+    bpy.types.WindowManager.sna_matcap = bpy.props.EnumProperty(
+        name="Matcap", description="Matcap (click to pick another)",
+        items=_matcap_enum_items, get=_get_matcap, set=_set_matcap)
     bpy.types.WindowManager.sna_obj_wire_color = bpy.props.FloatVectorProperty(
         name="Object Wire Color", description="Viewport display color of the selected objects "
         "(their wire color with Object wire coloring)",
@@ -457,6 +517,7 @@ def unregister():
     del bpy.types.WindowManager.sna_solid_color
     del bpy.types.WindowManager.sna_bg_color
     del bpy.types.WindowManager.sna_obj_wire_color
+    del bpy.types.WindowManager.sna_matcap
 
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
