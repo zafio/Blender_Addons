@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 0),
+    "version": (2, 4, 1),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -371,16 +371,23 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         swatch = line.row(align=True)
         swatch.ui_units_x = 1.5
         swatch.prop(wm, "sna_wire_color", text="")
-        line.operator('sna.set_wireframe_shad_5cd18', text='Wireframe')
-        sub = col.column(align=True)
-        sub.scale_y = 0.7
-        line = sub.row(align=True)
+        # Fixed widths on both lines: the pie stretches rows to the slot width proportionally,
+        # so the same proportions keep the two swatches the same width.
+        btn = line.row(align=True)
+        btn.ui_units_x = 4.0
+        btn.operator('sna.set_wireframe_shad_5cd18', text='Wireframe')
+        line = col.row(align=True)
+        line.scale_y = 0.7
         swatch = line.row(align=True)
         swatch.ui_units_x = 1.5
         swatch.prop(wm, "sna_obj_wire_color", text="")
-        line.operator('sna.wire_color_object', text='OBJ',
-                      depress=space.shading.wireframe_color_type == 'OBJECT')
-        sub.operator('sna.wire_color_random', text='RND',
+        btn = line.row(align=True)
+        btn.ui_units_x = 2.0
+        btn.operator('sna.wire_color_object', text='OBJ',
+                     depress=space.shading.wireframe_color_type == 'OBJECT')
+        btn = line.row(align=True)
+        btn.ui_units_x = 2.0
+        btn.operator('sna.wire_color_random', text='RND',
                      depress=space.shading.wireframe_color_type == 'RANDOM')
 
         # East
