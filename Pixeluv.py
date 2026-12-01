@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 50),
+    "version": (0, 9, 51),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5466,7 +5466,7 @@ if bpy is not None:
         bl_idname = "uv.pixel_move"
         bl_label = "Move Islands (Preserve Texture)"
         bl_description = ("Move the selected UV islands in whole pixels, the painted pixels move with "
-                          "them. Mouse / arrows move, R / Shift+R turn 90°, X / Y lock an axis, "
+                          "them (always, even with the panel's Preserve Texture off). Mouse / arrows move, R / Shift+R turn 90°, X / Y lock an axis, "
                           "Enter / LMB confirm, Esc / RMB cancel")
         bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
 
@@ -5480,7 +5480,8 @@ if bpy is not None:
 
         def invoke(self, context, event):
             s = context.scene.pixel_uv
-            self.img = find_image(context) if s.preserve_texture else None
+            # Alt+G always carries the texture along, whatever the panel's Preserve Texture says
+            self.img = find_image(context)
             if self.img is not None:
                 W, H = int(self.img.size[0]), int(self.img.size[1])
             else:
@@ -5574,7 +5575,7 @@ if bpy is not None:
                 if any(not (0 <= c[0] < W and 0 <= c[1] < H) for c in dest):
                     text += "   OUTSIDE the texture (pixels lost)"
             else:
-                text += "   (UVs only: Preserve Texture off or no image)"
+                text += "   (UVs only: no image)"
             self.area.header_text_set(text)
 
         def finish(self, context):
