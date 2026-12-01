@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 1, 0),
+    "version": (2, 2, 0),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -80,6 +80,15 @@ def _on_solid_color_update(self, context):
     space.shading.color_type = 'SINGLE'
     space.shading.single_color = self.sna_solid_color
     space.overlay.show_wireframes = False  # leave WireSolid
+
+
+def _on_bg_color_update(self, context):
+    """Picking a background color turns on the viewport's Custom background."""
+    space = context.space_data
+    if space is None or space.type != 'VIEW_3D':
+        return
+    space.shading.background_type = 'VIEWPORT'
+    space.shading.background_color = self.sna_bg_color
 
 
 class _ShadingOperator(bpy.types.Operator):
@@ -228,6 +237,27 @@ class SNA_OT_Set_Solid_Vcol_75D4A(_ShadingOperator):
         space.shading.color_type = 'VERTEX'
 
 
+class SNA_OT_Set_Bg_Theme(_ShadingOperator):
+    bl_idname = "sna.set_bg_theme"
+    bl_label = "Theme Background"
+    bl_description = "Viewport background from the theme"
+
+    def apply(self, space):
+        space.shading.background_type = 'THEME'
+
+
+class SNA_OT_Set_Bg_Custom(_ShadingOperator):
+    bl_idname = "sna.set_bg_custom"
+    bl_label = "Custom Background"
+    bl_description = "Viewport background in the swatch's color (this viewport only)"
+
+    def execute(self, context):
+        space = context.space_data
+        space.shading.background_type = 'VIEWPORT'
+        space.shading.background_color = context.window_manager.sna_bg_color
+        return {"FINISHED"}
+
+
 class SNA_MT_E8F7C(bpy.types.Menu):
     bl_idname = PIE_MENU_ID
     bl_label = "Shading"
@@ -264,8 +294,15 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         row.operator('sna.set_solid_vcol_75d4a', text='SVcol')
         row.operator('sna.set_matcap_94fb0', text='Matcap')
 
-        # South
-        pie.operator('view3d.toggle_xray', text='Xray', icon='XRAY')
+        # South: background, theme on top, custom (with its color) below
+        col = pie.column(align=True)
+        col.scale_y = 1.25
+        col.operator('sna.set_bg_theme', text='BG Theme')
+        row = col.row(align=True)
+        swatch = row.row(align=True)
+        swatch.ui_units_x = 1.5
+        swatch.prop(wm, "sna_bg_color", text="")
+        row.operator('sna.set_bg_custom', text='BG Custom')
 
         # North
         pie.operator('sna.toggle_overlays_519f3', text='Overlays', icon='OVERLAY')
@@ -305,6 +342,8 @@ classes = (
     SNA_OT_Set_Wiresolid,
     SNA_OT_Set_Solid_Shad_A809D,
     SNA_OT_Set_Solid_Vcol_75D4A,
+    SNA_OT_Set_Bg_Theme,
+    SNA_OT_Set_Bg_Custom,
 )
 
 
@@ -334,6 +373,10 @@ def register():
         name="Solid Color", description="Custom Single color for Solid mode",
         subtype='COLOR', size=3, min=0.0, max=1.0, default=_hex_to_linear('#81898E'),
         update=_on_solid_color_update)
+    bpy.types.WindowManager.sna_bg_color = bpy.props.FloatVectorProperty(
+        name="Background Color", description="Custom viewport background color",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.05, 0.05, 0.05),
+        update=_on_bg_color_update)
 
     _remove_keymaps()
 
@@ -358,6 +401,7 @@ def unregister():
     del bpy.types.WindowManager.sna_wire_color
     del bpy.types.WindowManager.sna_wiresolid_color
     del bpy.types.WindowManager.sna_solid_color
+    del bpy.types.WindowManager.sna_bg_color
 
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
