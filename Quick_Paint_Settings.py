@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 37),
+    "version": (0, 0, 38),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -2148,14 +2148,94 @@ def real_users(idblock):
     return max(0, idblock.users - (1 if idblock.use_fake_user else 0))
 
 
-def draw_user_count(row, idblock):
-    """Narrow user count after the name; red at 0 (Blender drops it when the file is saved)."""
+def draw_user_count(row, idblock, operator, prop):
+    """Narrow user count after the name, as a button (like Blender's): click = single-user copy.
+    Only clickable with 2+ users; red at 0 (Blender drops it when the file is saved)."""
     n = real_users(idblock)
     sub = row.row(align=True)
-    sub.alignment = 'CENTER'
     sub.ui_units_x = 1.3
+    sub.enabled = n > 1
     sub.alert = n == 0 and not idblock.use_fake_user
-    sub.label(text=str(n))
+    op = sub.operator(operator, text=str(n))
+    setattr(op, prop, idblock.name)
+
+
+def _materials_of(objs):
+    """Unique materials in any slot of the objects."""
+    mats = []
+    for obj in objs:
+        for slot in obj.material_slots:
+            if slot.material is not None and slot.material not in mats:
+                mats.append(slot.material)
+    return mats
+
+
+class SNA_OT_Single_User_Image(bpy.types.Operator):
+    bl_idname = "sna.single_user_image"
+    bl_label = "Single User Copy"
+    bl_description = ("Make a copy of this image for what you're working on: this Image Editor, or the "
+                      "selected objects' materials (their Image Texture nodes / the paint canvas)")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        img = bpy.data.images.get(self.image_name)
+        if img is None:
+            self.report({'WARNING'}, f"Image '{self.image_name}' not found")
+            return {'CANCELLED'}
+        space = _image_editor(context)
+        nodes, mats = [], []
+        canvas = False
+        if picks_affect_objects(context):
+            for mat in _materials_of(paint_target_objects(context)):
+                if getattr(mat, "node_tree", None) is None:
+                    continue
+                found = [n for n in mat.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image == img]
+                if found:
+                    nodes += found
+                    mats.append(mat)
+            canvas = context.scene.tool_settings.image_paint.canvas == img
+        in_editor = space is not None and space.image == img
+        if not (nodes or canvas or in_editor):
+            self.report({'INFO'}, f"Nothing here uses '{img.name}': no copy made")
+            return {'CANCELLED'}
+        copy = img.copy()
+        for node in nodes:
+            node.image = copy
+        if canvas:
+            context.scene.tool_settings.image_paint.canvas = copy
+        if in_editor:
+            show_in_image_editor(space, copy)
+        refresh_after_pick(context, mats, paint_target_objects(context), copy)
+        self.report({'INFO'}, f"Single-user copy '{copy.name}'")
+        return {'FINISHED'}
+
+
+class SNA_OT_Single_User_Material(bpy.types.Operator):
+    bl_idname = "sna.single_user_material"
+    bl_label = "Single User Copy"
+    bl_description = "Make a copy of this material for the selected objects (in the slots using it)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            self.report({'WARNING'}, f"Material '{self.material_name}' not found")
+            return {'CANCELLED'}
+        objs = paint_target_objects(context)
+        slots = [slot for obj in objs for slot in obj.material_slots if slot.material == mat]
+        if not slots:
+            self.report({'INFO'}, f"The selected objects don't use '{mat.name}': no copy made")
+            return {'CANCELLED'}
+        copy = mat.copy()
+        for slot in slots:
+            slot.material = copy
+        refresh_after_pick(context, [copy], objs, active_material_image(_paint_obj(context)))
+        self.report({'INFO'}, f"Single-user copy '{copy.name}'")
+        return {'FINISHED'}
 
 
 class SNA_OT_Image_List_Popup(bpy.types.Operator):
@@ -2215,7 +2295,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
                                   depress=(img == current))
                 op.image_name = img.name
-                draw_user_count(row, img)
+                draw_user_count(row, img, "sna.single_user_image", "image_name")
                 op = row.operator("sna.add_image_node", text="", icon='NODETREE')
                 op.image_name = img.name
                 row.prop(img, "use_fake_user", text="",
@@ -2236,7 +2316,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
                               depress=(mat == current))
             op.material_name = mat.name
-            draw_user_count(row, mat)
+            draw_user_count(row, mat, "sna.single_user_material", "material_name")
             row.prop(mat, "use_fake_user", text="",
                      icon='FAKE_USER_ON' if mat.use_fake_user else 'FAKE_USER_OFF')
             op = row.operator("sna.delete_material", text="", icon='X')
@@ -2427,6 +2507,8 @@ def register():
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
     bpy.utils.register_class(SNA_OT_Close_Popup)
+    bpy.utils.register_class(SNA_OT_Single_User_Image)
+    bpy.utils.register_class(SNA_OT_Single_User_Material)
     bpy.utils.register_class(SNA_OT_New_Image)
     bpy.utils.register_class(SNA_OT_New_Material)
     bpy.utils.register_class(SNA_OT_Delete_Material)
@@ -2470,6 +2552,8 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_New_Image)
     bpy.utils.unregister_class(SNA_OT_Close_Popup)
+    bpy.utils.unregister_class(SNA_OT_Single_User_Material)
+    bpy.utils.unregister_class(SNA_OT_Single_User_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
     bpy.utils.unregister_class(SNA_OT_Add_Image_Node)
