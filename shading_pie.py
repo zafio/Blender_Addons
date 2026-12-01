@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 3),
+    "version": (2, 4, 4),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -506,7 +506,7 @@ def register():
         update=_on_solid_color_update)
     bpy.types.WindowManager.sna_bg_color = bpy.props.FloatVectorProperty(
         name="Background Color", description="Custom viewport background color",
-        subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.05, 0.05, 0.05),
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.0, 0.0, 0.0),
         update=_on_bg_color_update)
     bpy.types.WindowManager.sna_matcap = bpy.props.EnumProperty(
         name="Matcap", description="Matcap (click to pick another)",
