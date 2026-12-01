@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 38),
+    "version": (0, 0, 39),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1635,11 +1635,67 @@ def apply_image(context, image, no_material='ASK'):
     return 'DONE', notes
 
 
+class SNA_OT_Rename_Data(bpy.types.Operator):
+    """Rename an image or material (Ctrl+click its name in the Shift+Tab list)"""
+    bl_idname = "sna.rename_data"
+    bl_label = "Rename"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    kind: bpy.props.EnumProperty(items=[('IMAGE', "Image", ""), ('MATERIAL', "Material", "")],
+                                 options={'SKIP_SAVE'})
+    old_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+    new_name: bpy.props.StringProperty(name="Name", options={'SKIP_SAVE'})
+
+    def _data(self):
+        coll = bpy.data.images if self.kind == 'IMAGE' else bpy.data.materials
+        return coll.get(self.old_name)
+
+    def invoke(self, context, event):
+        if self._data() is None:
+            return {'CANCELLED'}
+        self.new_name = self.old_name
+        wm = context.window_manager
+        try:
+            return wm.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH, title=f"Rename {self.kind.title()}")
+        except TypeError:       # older signature without title
+            return wm.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.activate_init = True       # start typing right away
+        layout.prop(self, "new_name", text="")
+
+    def execute(self, context):
+        data = self._data()
+        if data is None or not self.new_name.strip():
+            return {'CANCELLED'}
+        data.name = self.new_name
+        if data.name != self.new_name:
+            self.report({'INFO'}, f"'{self.new_name}' was taken: named '{data.name}'")
+        if context.screen:
+            for area in context.screen.areas:
+                area.tag_redraw()
+        return {'FINISHED'}
+
+
+def rename_from_list(context, event, kind, name):
+    """Ctrl+click on a name in the list: close the list, then open the rename box there."""
+    window, area, region = context.window, context.area, context.region
+    if window is None:
+        return
+
+    def ask():
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            bpy.ops.sna.rename_data('INVOKE_DEFAULT', kind=kind, old_name=name)
+    close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
+
+
 class SNA_OT_Pick_Image(bpy.types.Operator):
     bl_idname = "sna.pick_image"
     bl_label = "Use Image"
     bl_description = ("Image Editor: show this image. Texture Paint: paint on it (Single Image: canvas; "
-                      "Material: active Image Texture node of the selected objects, added if missing)")
+                      "Material: active Image Texture node of the selected objects, added if missing). "
+                      "Ctrl+click: rename")
     bl_options = {'REGISTER', 'UNDO'}
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
@@ -1663,6 +1719,9 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
         return {'FINISHED'}
 
     def invoke(self, context, event):
+        if event.ctrl and self.no_material == 'ASK':
+            rename_from_list(context, event, 'IMAGE', self.image_name)
+            return {'CANCELLED'}
         result = self.execute(context)
         if self.no_material != 'ASK':
             return result                       # picked in the Single Image / Material menu
@@ -1824,7 +1883,7 @@ def assign_material(context, mat):
 class SNA_OT_Pick_Material(bpy.types.Operator):
     bl_idname = "sna.pick_material"
     bl_label = "Assign Material"
-    bl_description = "Assign this material to the active slot of the selected objects"
+    bl_description = "Assign this material to the active slot of the selected objects. Ctrl+click: rename"
     bl_options = {'REGISTER', 'UNDO'}
 
     material_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
@@ -1843,6 +1902,9 @@ class SNA_OT_Pick_Material(bpy.types.Operator):
         return {'FINISHED'}
 
     def invoke(self, context, event):
+        if event.ctrl:
+            rename_from_list(context, event, 'MATERIAL', self.material_name)
+            return {'CANCELLED'}
         result = self.execute(context)
         if 'FINISHED' in result and context.window:
             close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
@@ -2507,6 +2569,7 @@ def register():
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
     bpy.utils.register_class(SNA_OT_Close_Popup)
+    bpy.utils.register_class(SNA_OT_Rename_Data)
     bpy.utils.register_class(SNA_OT_Single_User_Image)
     bpy.utils.register_class(SNA_OT_Single_User_Material)
     bpy.utils.register_class(SNA_OT_New_Image)
@@ -2552,6 +2615,7 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_New_Image)
     bpy.utils.unregister_class(SNA_OT_Close_Popup)
+    bpy.utils.unregister_class(SNA_OT_Rename_Data)
     bpy.utils.unregister_class(SNA_OT_Single_User_Material)
     bpy.utils.unregister_class(SNA_OT_Single_User_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
