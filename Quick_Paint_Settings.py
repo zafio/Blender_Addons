@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 41),
+    "version": (0, 0, 42),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1431,7 +1431,7 @@ class SNA_OT_Call_Paint_Popup(bpy.types.Operator):
 IMAGE_POPUP_WIDTH = 300     # px, room for the fake user / delete buttons
 NO_MATERIAL_MENU_ID = "SNA_MT_No_Material_Choice"
 _pending_pick = {"image": ""}   # image waiting for the Single Image / Material answer
-_list_origin = {"xy": None}     # where the image list opened (its top): the question opens there
+_list_origin = {"xy": None}     # top center of the open image list: the question opens there
 # Images / Materials tab: WindowManager.qps_list_materials (a property, so changing it from a
 # button inside the popup makes Blender rebuild the popup in place; closing and reopening it
 # left a duplicate when the old one didn't close)
@@ -1707,20 +1707,19 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
         result = self.execute(context)
         if self.no_material != 'ASK':
             return result                       # picked in the Single Image / Material menu
+        # The list stays open after a pick (closing it from an add-on isn't reliable on every OS)
         window = context.window
         if self._needs_choice and window:
             _pending_pick["image"] = self.image_name
-            area, region = context.area, context.region
-
-            def ask():
-                with bpy.context.temp_override(window=window, area=area, region=region):
-                    bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
-            # put the cursor back where the list opened, so the question shows at its top
+            # the question opens at the top of the list (popups open where Blender thinks the
+            # cursor is: move it there, open, move it back)
             x, y = _list_origin["xy"] or (event.mouse_x, event.mouse_y)
-            close_popup_by_cursor(window, x, y, then=ask)
+            try:
+                window.cursor_warp(x, y)
+                bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
+            finally:
+                window.cursor_warp(event.mouse_x, event.mouse_y)
             return {'CANCELLED'}
-        if 'FINISHED' in result and window:
-            close_popup_by_cursor(window, event.mouse_x, event.mouse_y)
         return result
 
 
@@ -1887,10 +1886,7 @@ class SNA_OT_Pick_Material(bpy.types.Operator):
         if event.ctrl:
             start_rename(context, 'MATERIAL', self.material_name)
             return {'CANCELLED'}
-        result = self.execute(context)
-        if 'FINISHED' in result and context.window:
-            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
-        return result
+        return self.execute(context)          # the list stays open after a pick
 
 
 # Pixel Grid = Pixeluv's TD grid checker (same code as Pixeluv.make_checker, so both add-ons
@@ -2105,12 +2101,6 @@ class SNA_OT_New_Material(bpy.types.Operator):
         self.report({'INFO'}, f"{mat.name} created and assigned to {n} object(s)")
         return {'FINISHED'}
 
-    def invoke(self, context, event):
-        result = self.execute(context)
-        if 'FINISHED' in result and context.window:
-            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
-        return result
-
 
 class SNA_OT_Delete_Material(bpy.types.Operator):
     bl_idname = "sna.delete_material"
@@ -2286,11 +2276,14 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):
-        _list_origin["xy"] = (event.mouse_x, event.mouse_y)
         wm = context.window_manager
         wm.qps_renaming = ""
         rows = len(bpy.data.materials) if wm.qps_list_materials else len(browse_images())
         height = (max(rows, 1) + 2) * 21 + 16           # header + rows + footer, roughly
+        top = event.mouse_y + height * _ui_px_scale(context) / 2
+        if context.window:
+            top = min(context.window.height - 1, top)
+        _list_origin["xy"] = (event.mouse_x, int(top))     # top center of the list
         return invoke_popup_centered(self, context, event, IMAGE_POPUP_WIDTH, height)
 
     def execute(self, context):
