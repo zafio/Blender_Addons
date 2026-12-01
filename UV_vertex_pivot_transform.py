@@ -287,8 +287,7 @@ def _texture_api():
 
 
 def _texture_session(context, kind):
-    """Starts a session that moves the painted pixels along (always, when Pixeluv is on and the
-    UV Editor shows an image), or None."""
+    """Starts a session that moves the painted pixels along (Preserve Texture on), or None."""
     if kind is None:
         return None
     api = _texture_api()
@@ -573,7 +572,7 @@ class UV_OT_vertex_pivot_rotate(_PivotTransform, bpy.types.Operator):
         px, py = self._pivot_region()
         self.prev_vec = (self.mouse[0] - px, self.mouse[1] - py)
         self.status_text = ("Rotate  |  Mouse / type value: angle  |  Ctrl: snap  |  "
-                            "Alt: snap 90° (the texture follows, with Pixeluv)  |  "
+                            "Alt: snap 90° (the texture follows with Pixeluv's Preserve Texture)  |  "
                             "Shift: precision  |  LMB/Enter: confirm  |  Esc/RMB: cancel")
 
     # -- mouse -> angle (incremental, wraps past 180° like Blender) ---------
