@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 2),
+    "version": (2, 4, 3),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -26,6 +26,7 @@ bl_info = {
 
 
 import bpy
+import bpy.utils.previews
 
 
 # (keymap, keymap_item) pairs created by this add-on.
@@ -111,6 +112,7 @@ def _on_obj_wire_color_update(self, context):
 DEFAULT_MATCAP = 'clay_brown.exr'
 _matcap = {"name": DEFAULT_MATCAP}   # matcap shown in the box / used by Matcap outside matcap mode
 _matcap_items = []                   # Blender needs the enum items kept alive
+_matcap_previews = None              # previews of the matcap files (StudioLight has no icon)
 
 
 def _matcaps():
@@ -121,11 +123,26 @@ def _matcaps():
     return [sl for sl in lights if sl.type == 'MATCAP']
 
 
+def _matcap_icon(sl):
+    """Preview icon of a matcap, loaded from its image file the first time."""
+    global _matcap_previews
+    try:
+        if _matcap_previews is None:
+            _matcap_previews = bpy.utils.previews.new()
+        key = sl.path
+        if key not in _matcap_previews:
+            _matcap_previews.load(key, key, 'IMAGE')
+        return _matcap_previews[key].icon_id
+    except Exception as exc:   # never break the pie because of a preview
+        print("ShadingPieZ: matcap preview failed:", exc)
+        return 0
+
+
 def _matcap_enum_items(self, context):
     _matcap_items.clear()
     for i, sl in enumerate(_matcaps()):
         label = sl.name.rsplit('.', 1)[0].replace('_', ' ')
-        _matcap_items.append((sl.name, label, sl.name, sl.icon_id, i))
+        _matcap_items.append((sl.name, label, sl.name, _matcap_icon(sl), i))
     if not _matcap_items:
         _matcap_items.append(('NONE', "No matcaps", "", 0, 0))
     return _matcap_items
@@ -526,6 +543,11 @@ def unregister():
     del bpy.types.WindowManager.sna_bg_color
     del bpy.types.WindowManager.sna_obj_wire_color
     del bpy.types.WindowManager.sna_matcap
+    global _matcap_previews
+    if _matcap_previews is not None:
+        bpy.utils.previews.remove(_matcap_previews)
+        _matcap_previews = None
+    _matcap_items.clear()
 
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
