@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 1),
+    "version": (2, 4, 2),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -264,10 +264,11 @@ class SNA_OT_Set_Matcap_94Fb0(_ShadingOperator):
 class SNA_OT_Set_Wireframe_Shad_5Cd18(_ShadingOperator):
     bl_idname = "sna.set_wireframe_shad_5cd18"
     bl_label = "Wireframe"
-    bl_description = "Set Wireframe shading"
+    bl_description = "Set Wireframe shading, wire colored by the theme (the swatch's color)"
 
     def apply(self, space):
         space.shading.type = 'WIREFRAME'
+        space.shading.wireframe_color_type = 'THEME'
 
 
 class SNA_OT_Set_Wiresolid(_ShadingOperator):
