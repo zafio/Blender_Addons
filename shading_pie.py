@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 4),
+    "version": (2, 4, 5),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -428,10 +428,10 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         col.scale_y = 1.25
         col.operator('sna.set_bg_theme', text='BG Theme')
         row = col.row(align=True)
-        swatch = row.row(align=True)
+        row.operator('sna.set_bg_custom', text='BG Custom')
+        swatch = row.row(align=True)          # color box on the right
         swatch.ui_units_x = 1.5
         swatch.prop(wm, "sna_bg_color", text="")
-        row.operator('sna.set_bg_custom', text='BG Custom')
 
         # North
         pie.operator('sna.toggle_overlays_519f3', text='Overlays', icon='OVERLAY')
