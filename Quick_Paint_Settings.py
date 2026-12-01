@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 39),
+    "version": (0, 0, 40),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1635,59 +1635,10 @@ def apply_image(context, image, no_material='ASK'):
     return 'DONE', notes
 
 
-class SNA_OT_Rename_Data(bpy.types.Operator):
-    """Rename an image or material (Ctrl+click its name in the Shift+Tab list)"""
-    bl_idname = "sna.rename_data"
-    bl_label = "Rename"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    kind: bpy.props.EnumProperty(items=[('IMAGE', "Image", ""), ('MATERIAL', "Material", "")],
-                                 options={'SKIP_SAVE'})
-    old_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
-    new_name: bpy.props.StringProperty(name="Name", options={'SKIP_SAVE'})
-
-    def _data(self):
-        coll = bpy.data.images if self.kind == 'IMAGE' else bpy.data.materials
-        return coll.get(self.old_name)
-
-    def invoke(self, context, event):
-        if self._data() is None:
-            return {'CANCELLED'}
-        self.new_name = self.old_name
-        wm = context.window_manager
-        try:
-            return wm.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH, title=f"Rename {self.kind.title()}")
-        except TypeError:       # older signature without title
-            return wm.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH)
-
-    def draw(self, context):
-        layout = self.layout
-        layout.activate_init = True       # start typing right away
-        layout.prop(self, "new_name", text="")
-
-    def execute(self, context):
-        data = self._data()
-        if data is None or not self.new_name.strip():
-            return {'CANCELLED'}
-        data.name = self.new_name
-        if data.name != self.new_name:
-            self.report({'INFO'}, f"'{self.new_name}' was taken: named '{data.name}'")
-        if context.screen:
-            for area in context.screen.areas:
-                area.tag_redraw()
-        return {'FINISHED'}
-
-
-def rename_from_list(context, event, kind, name):
-    """Ctrl+click on a name in the list: close the list, then open the rename box there."""
-    window, area, region = context.window, context.area, context.region
-    if window is None:
-        return
-
-    def ask():
-        with bpy.context.temp_override(window=window, area=area, region=region):
-            bpy.ops.sna.rename_data('INVOKE_DEFAULT', kind=kind, old_name=name)
-    close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
+def start_rename(context, kind, name):
+    """Ctrl+click on a name: that row becomes a text field inside the list (the list redraws
+    in place). WindowManager.qps_renaming holds "IMAGE:name" / "MATERIAL:name"."""
+    context.window_manager.qps_renaming = f"{kind}:{name}"
 
 
 class SNA_OT_Pick_Image(bpy.types.Operator):
@@ -1720,7 +1671,7 @@ class SNA_OT_Pick_Image(bpy.types.Operator):
 
     def invoke(self, context, event):
         if event.ctrl and self.no_material == 'ASK':
-            rename_from_list(context, event, 'IMAGE', self.image_name)
+            start_rename(context, 'IMAGE', self.image_name)
             return {'CANCELLED'}
         result = self.execute(context)
         if self.no_material != 'ASK':
@@ -1903,7 +1854,7 @@ class SNA_OT_Pick_Material(bpy.types.Operator):
 
     def invoke(self, context, event):
         if event.ctrl:
-            rename_from_list(context, event, 'MATERIAL', self.material_name)
+            start_rename(context, 'MATERIAL', self.material_name)
             return {'CANCELLED'}
         result = self.execute(context)
         if 'FINISHED' in result and context.window:
@@ -2308,6 +2259,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
 
     def invoke(self, context, event):
         _list_origin["xy"] = (event.mouse_x, event.mouse_y)
+        context.window_manager.qps_renaming = ""
         return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
 
     def execute(self, context):
@@ -2345,6 +2297,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             print(str(exc) + " | Error in Images popup")
 
     def draw_images(self, context, layout):
+        renaming = context.window_manager.qps_renaming
         images = browse_images()
         if not images:
             layout.label(text="No images", icon='INFO')
@@ -2354,9 +2307,14 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
             col = layout.column(align=True)
             for img in images:
                 row = col.row(align=True)
-                op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
-                                  depress=(img == current))
-                op.image_name = img.name
+                if renaming == f"IMAGE:{img.name}":
+                    field = row.row(align=True)
+                    field.activate_init = True        # typing starts right away
+                    field.prop(img, "name", text="", icon_value=layout.icon(img))
+                else:
+                    op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
+                                      depress=(img == current))
+                    op.image_name = img.name
                 draw_user_count(row, img, "sna.single_user_image", "image_name")
                 op = row.operator("sna.add_image_node", text="", icon='NODETREE')
                 op.image_name = img.name
@@ -2366,6 +2324,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 op.image_name = img.name
 
     def draw_materials(self, context, layout):
+        renaming = context.window_manager.qps_renaming
         mats = [m for m in bpy.data.materials if not getattr(m, "is_grease_pencil", False)]
         if not mats:
             layout.label(text="No materials", icon='INFO')
@@ -2375,9 +2334,14 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
         col = layout.column(align=True)
         for mat in mats:
             row = col.row(align=True)
-            op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
-                              depress=(mat == current))
-            op.material_name = mat.name
+            if renaming == f"MATERIAL:{mat.name}":
+                field = row.row(align=True)
+                field.activate_init = True            # typing starts right away
+                field.prop(mat, "name", text="", icon_value=layout.icon(mat))
+            else:
+                op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
+                                  depress=(mat == current))
+                op.material_name = mat.name
             draw_user_count(row, mat, "sna.single_user_material", "material_name")
             row.prop(mat, "use_fake_user", text="",
                      icon='FAKE_USER_ON' if mat.use_fake_user else 'FAKE_USER_OFF')
@@ -2517,6 +2481,9 @@ def sn_register_properties():
         get=get_bg_gradient,
         set=set_bg_gradient
     )
+    bpy.types.WindowManager.qps_renaming = bpy.props.StringProperty(
+        name="Renaming", description="Shift+Tab list row being renamed (Ctrl+click on a name)",
+        default="")
     bpy.types.WindowManager.qps_list_materials = bpy.props.BoolProperty(
         name="Materials",
         description="Shift+Tab list: show materials instead of images (click either tab to switch)",
@@ -2535,6 +2502,8 @@ def _redraw_all(self, context):
 def sn_unregister_properties():
     if hasattr(bpy.types.WindowManager, "qps_list_materials"):
         del bpy.types.WindowManager.qps_list_materials
+    if hasattr(bpy.types.WindowManager, "qps_renaming"):
+        del bpy.types.WindowManager.qps_renaming
     if hasattr(bpy.types.Scene, "rand_hue"):
         del bpy.types.Scene.rand_hue
     if hasattr(bpy.types.Scene, "rand_sat"):
@@ -2569,7 +2538,6 @@ def register():
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
     bpy.utils.register_class(SNA_OT_Close_Popup)
-    bpy.utils.register_class(SNA_OT_Rename_Data)
     bpy.utils.register_class(SNA_OT_Single_User_Image)
     bpy.utils.register_class(SNA_OT_Single_User_Material)
     bpy.utils.register_class(SNA_OT_New_Image)
@@ -2615,7 +2583,6 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_New_Image)
     bpy.utils.unregister_class(SNA_OT_Close_Popup)
-    bpy.utils.unregister_class(SNA_OT_Rename_Data)
     bpy.utils.unregister_class(SNA_OT_Single_User_Material)
     bpy.utils.unregister_class(SNA_OT_Single_User_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
