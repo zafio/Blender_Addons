@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 5, 0),
+    "version": (2, 6, 0),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -247,6 +247,24 @@ class SNA_OT_Toggle_Faceorient_Def8B(_ShadingOperator):
         space.overlay.show_face_orientation = not space.overlay.show_face_orientation
 
 
+class SNA_OT_Toggle_Seams(_ShadingOperator):
+    bl_idname = "sna.toggle_seams"
+    bl_label = "Toggle Seams"
+    bl_description = "Toggle the UV seams overlay (Edit Mode)"
+
+    def apply(self, space):
+        space.overlay.show_edge_seams = not space.overlay.show_edge_seams
+
+
+class SNA_OT_Toggle_Sharp(_ShadingOperator):
+    bl_idname = "sna.toggle_sharp"
+    bl_label = "Toggle Sharp"
+    bl_description = "Toggle the sharp edges overlay (Edit Mode)"
+
+    def apply(self, space):
+        space.overlay.show_edge_sharp = not space.overlay.show_edge_sharp
+
+
 class SNA_OT_Set_Vertex_Color_50C8A(_ShadingOperator):
     bl_idname = "sna.set_vertex_color_50c8a"
     bl_label = "Flat Vertex Color"
@@ -472,12 +490,17 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         pie.operator('sna.set_render_shad_02048', text='Render', icon='SHADING_RENDERED')
 
         # South-west
+        # Seams / Sharp overlays on the left of BackFaceCull / FaceOrient
         col = pie.column(align=True)
         col.scale_y = 1.25
-        col.operator('sna.toggle_backfacecull_8e93f', text='BackFaceCull',
-                     depress=space.shading.show_backface_culling)
-        col.operator('sna.toggle_faceorient_def8b', text='FaceOrient',
-                     depress=space.overlay.show_face_orientation)
+        line = col.row(align=True)
+        line.operator('sna.toggle_seams', text='Seams', depress=space.overlay.show_edge_seams)
+        line.operator('sna.toggle_backfacecull_8e93f', text='BackFaceCull',
+                      depress=space.shading.show_backface_culling)
+        line = col.row(align=True)
+        line.operator('sna.toggle_sharp', text='Sharp', depress=space.overlay.show_edge_sharp)
+        line.operator('sna.toggle_faceorient_def8b', text='FaceOrient',
+                      depress=space.overlay.show_face_orientation)
 
         # South-east
         row = pie.row(align=True)
@@ -506,6 +529,8 @@ classes = (
     SNA_OT_Wire_Color_Random,
     SNA_OT_Solid_Color_Material,
     SNA_OT_Solid_Color_Random,
+    SNA_OT_Toggle_Seams,
+    SNA_OT_Toggle_Sharp,
 )
 
 
