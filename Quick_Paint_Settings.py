@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 45),
+    "version": (0, 0, 46),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -2147,8 +2147,30 @@ class SNA_OT_New_Image(bpy.types.Operator):
         space = _image_editor(context)
         if space is not None:
             show_in_image_editor(space, img)
+        pixel_grid_overlay(context)
         self.report({'INFO'}, f"New image {img.name}")
         return img
+
+
+def pixel_grid_overlay(context):
+    """Set once per new image (can be changed back afterwards): the UV editing grid of every
+    Image Editor drawn over the image and following the image's pixels (Overlays > Grid:
+    Over Image, Shape Source: Pixel; shown in mesh Edit Mode)."""
+    for window in context.window_manager.windows:
+        if window.screen is None:
+            continue
+        for area in window.screen.areas:
+            if area.type != 'IMAGE_EDITOR':
+                continue
+            uv = getattr(getattr(area.spaces, "active", None), "uv_editor", None)
+            if uv is None:
+                continue
+            try:
+                uv.show_grid_over_image = True
+                uv.grid_shape_source = 'PIXEL'
+            except (AttributeError, TypeError):
+                pass
+            area.tag_redraw()
 
 
 class SNA_OT_New_Material(bpy.types.Operator):
