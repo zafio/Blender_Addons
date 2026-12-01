@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 5),
+    "version": (2, 4, 6),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -419,9 +419,9 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         row.operator('sna.set_solid_shad_a809d', text='Solid')
         row.operator('sna.set_solid_vcol_75d4a', text='SVcol')
         row.operator('sna.set_matcap_94fb0', text='Matcap')
-        # Box with the current matcap; click: every matcap to pick from
-        box = row.row(align=True)
-        box.template_icon_view(wm, "sna_matcap", show_labels=True, scale=1.5, scale_popup=5.0)
+        # Box with the current matcap, joined to Matcap; click: list of every matcap.
+        # A dropdown, not template_icon_view: that one draws in its own block and can't join.
+        row.prop(wm, "sna_matcap", text="", icon_only=True)
 
         # South: background, theme on top, custom (with its color) below
         col = pie.column(align=True)
