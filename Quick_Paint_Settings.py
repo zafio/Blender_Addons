@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 40),
+    "version": (0, 0, 41),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1298,6 +1298,7 @@ class SNA_MT_Blend_Mode_Pie(bpy.types.Menu):
 BRUSH_PANEL_ID = "SNA_PT_Brush_Settings_86BC5"
 BRUSH_POPUP_WIDTH = 200     # px, same as Blender's default popover width (10 UI units)
 HOLD_CLOSE_TIME = 0.3       # hold S longer than this and the panel closes on release
+BRUSH_POPUP_HEIGHT = 440    # px, rough height of the S panel (to center it on the cursor)
 
 
 class SNA_OT_Brush_Settings_Popup(bpy.types.Operator):
@@ -1308,13 +1309,43 @@ class SNA_OT_Brush_Settings_Popup(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_popup(self, width=BRUSH_POPUP_WIDTH)
+        return invoke_popup_centered(self, context, event, BRUSH_POPUP_WIDTH, BRUSH_POPUP_HEIGHT)
 
     def draw(self, context):
         SNA_PT_Brush_Settings_86BC5.draw(self, context)
 
     def execute(self, context):
         return {'FINISHED'}
+
+
+def _ui_px_scale(context):
+    """Blender's UI scale factor (what popup widths are multiplied by)."""
+    system = getattr(context.preferences, "system", None)
+    scale = getattr(system, "ui_scale", None)
+    if not scale:
+        try:
+            scale = float(context.preferences.view.ui_scale)
+        except Exception:
+            scale = 1.0
+    return float(scale)
+
+
+def invoke_popup_centered(op, context, event, width, height):
+    """invoke_popup with the popup centered on the cursor. Blender puts the popup's top-left at
+    the cursor position it knows (window.eventstate), so move the cursor up-left by half the
+    estimated size, open it, then put the cursor back (no mouse event needed for this)."""
+    wm, window = context.window_manager, context.window
+    if window is None or event is None:
+        return wm.invoke_popup(op, width=width)
+    scale = _ui_px_scale(context)
+    x, y = event.mouse_x, event.mouse_y
+    tx = int(max(0, x - width * scale / 2))
+    ty = int(min(window.height - 1, y + height * scale / 2))
+    try:
+        window.cursor_warp(tx, ty)
+        return wm.invoke_popup(op, width=width)
+    finally:
+        window.cursor_warp(x, y)
 
 
 def close_popup_by_cursor(window, x, y, then=None):
@@ -1941,22 +1972,6 @@ def _link_proportions_changed(op, context):
         op.link_xy = False
 
 
-NEW_IMAGE_SETTINGS = ("name", "width_prev", "height_prev", "width", "height", "color", "alpha",
-                      "generated_type", "float_buffer", "link_proportions", "link_xy")
-
-
-class SNA_OT_Close_Popup(bpy.types.Operator):
-    """Close this popup"""
-    bl_idname = "sna.close_popup"
-    bl_label = "Cancel"
-    bl_options = {'INTERNAL'}
-
-    def invoke(self, context, event):
-        if context.window:
-            close_popup_by_cursor(context.window, event.mouse_x, event.mouse_y)
-        return {'CANCELLED'}
-
-
 class SNA_OT_New_Image(bpy.types.Operator):
     """Blender's New Image, plus a Pixel Grid generated type (Pixeluv's 1-pixel checker)"""
     bl_idname = "sna.new_image"
@@ -1993,42 +2008,16 @@ class SNA_OT_New_Image(bpy.types.Operator):
                                             "opaque), packed into the .blend")],
         default='BLANK')
     float_buffer: bpy.props.BoolProperty(name="32-bit Float", default=False)
-    # set on the footer buttons: create right away (no dialog), and optionally use the image
-    # like picking it in the Shift+Tab list
-    confirm: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
-    assign: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+    assign: bpy.props.BoolProperty(
+        name="Assign", default=False,
+        description="OK also uses the new image like picking it in the Shift+Tab list "
+                    "(selected objects' materials / canvas / this Image Editor)")
 
     def invoke(self, context, event):
-        if self.confirm:
-            return self._confirm(context, event)
         self.width_prev, self.height_prev = self.width, self.height   # remembered values
-        # Own popup (not invoke_props_dialog) so the footer can have OK / OK and Assign / Cancel;
-        # as wide as the Shift+Tab list it's opened from
-        return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
-
-    def _confirm(self, context, event):
-        """Footer button: make the image, assign it if asked, close the popup."""
-        img = self._make_image(context)
-        window = context.window
-        status = 'DONE'
-        if self.assign:
-            status, notes = apply_image(context, img)
-            if status == 'DONE':
-                remember_image(img)
-                if notes:
-                    self.report({'INFO'}, f"'{img.name}': " + "; ".join(notes))
-        if window:
-            if status == 'ASK':          # objects without material: the usual question
-                _pending_pick["image"] = img.name
-                area, region = context.area, context.region
-
-                def ask():
-                    with bpy.context.temp_override(window=window, area=area, region=region):
-                        bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
-                close_popup_by_cursor(window, event.mouse_x, event.mouse_y, then=ask)
-            else:
-                close_popup_by_cursor(window, event.mouse_x, event.mouse_y)
-        return {'FINISHED'}
+        # Blender's own dialog: its OK closes it reliably (an add-on can't close its own popup on
+        # every OS), so "OK and Assign" is the Assign checkbox + OK. As wide as the list.
+        return context.window_manager.invoke_props_dialog(self, width=IMAGE_POPUP_WIDTH)
 
     def draw(self, context):
         layout = self.layout
@@ -2052,28 +2041,33 @@ class SNA_OT_New_Image(bpy.types.Operator):
         flags = right.row()
         flags.prop(self, "alpha")
         flags.prop(self, "float_buffer")
-        # footer: narrow OK, OK and Assign, Cancel
-        layout.separator()
-        footer = layout.row(align=True)
-        for text, assign, width in (("OK", False, 2.5), ("OK and Assign", True, 0)):
-            cell = footer.row(align=True)
-            if width:
-                cell.ui_units_x = width
-            op = cell.operator("sna.new_image", text=text)
-            for key in NEW_IMAGE_SETTINGS:
-                setattr(op, key, getattr(self, key))
-            op.confirm = True
-            op.assign = assign
-        cancel = footer.row(align=True)
-        cancel.ui_units_x = 4
-        cancel.operator("sna.close_popup", text="Cancel")
+        # bottom right, just above OK: Assign (= "OK and Assign")
+        assign = layout.row()
+        assign.alignment = 'RIGHT'
+        assign.prop(self, "assign")
 
     def execute(self, context):
         img = self._make_image(context)
-        if self.assign:
-            status, _ = apply_image(context, img, no_material='MATERIAL')
-            if status == 'DONE':
-                remember_image(img)
+        if not self.assign:
+            return {'FINISHED'}
+        status, notes = apply_image(context, img)
+        if status == 'DONE':
+            remember_image(img)
+            if notes:
+                self.report({'INFO'}, f"'{img.name}': " + "; ".join(notes))
+        elif context.window:
+            # objects without material: the usual question, once the dialog has closed
+            _pending_pick["image"] = img.name
+            window, area, region = context.window, context.area, context.region
+
+            def ask():
+                try:
+                    with bpy.context.temp_override(window=window, area=area, region=region):
+                        bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=NO_MATERIAL_MENU_ID)
+                except Exception as exc:
+                    print(str(exc) + " | Quick Paint Settings: no-material question failed")
+                return None
+            bpy.app.timers.register(ask, first_interval=0.05)
         return {'FINISHED'}
 
     def _make_image(self, context):
@@ -2161,7 +2155,7 @@ def real_users(idblock):
     return max(0, idblock.users - (1 if idblock.use_fake_user else 0))
 
 
-def draw_user_count(row, idblock, operator, prop):
+def draw_user_count(row, idblock, operator, prop, selected=False):
     """Narrow user count after the name, as a button (like Blender's): click = single-user copy.
     Only clickable with 2+ users; red at 0 (Blender drops it when the file is saved)."""
     n = real_users(idblock)
@@ -2169,8 +2163,42 @@ def draw_user_count(row, idblock, operator, prop):
     sub.ui_units_x = 1.3
     sub.enabled = n > 1
     sub.alert = n == 0 and not idblock.use_fake_user
-    op = sub.operator(operator, text=str(n))
+    op = sub.operator(operator, text=str(n), depress=selected)
     setattr(op, prop, idblock.name)
+
+
+def draw_row_tail(row, idblock, kind, selected):
+    """Fake user and delete buttons of a list row. Pressed when the row is the selected one, so
+    the whole row shows the selection color (fake user: its icon shows the on / off state)."""
+    op = row.operator("sna.toggle_fake_user", text="",
+                      icon='FAKE_USER_ON' if idblock.use_fake_user else 'FAKE_USER_OFF',
+                      depress=selected or idblock.use_fake_user)
+    op.kind, op.name = kind, idblock.name
+    if kind == 'IMAGE':
+        op = row.operator("sna.delete_image", text="", icon='X', depress=selected)
+        op.image_name = idblock.name
+    else:
+        op = row.operator("sna.delete_material", text="", icon='X', depress=selected)
+        op.material_name = idblock.name
+
+
+class SNA_OT_Toggle_Fake_User(bpy.types.Operator):
+    bl_idname = "sna.toggle_fake_user"
+    bl_label = "Fake User"
+    bl_description = "Keep this data even if nothing uses it (fake user)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    kind: bpy.props.EnumProperty(items=[('IMAGE', "Image", ""), ('MATERIAL', "Material", "")],
+                                 options={'SKIP_SAVE'})
+    name: bpy.props.StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        coll = bpy.data.images if self.kind == 'IMAGE' else bpy.data.materials
+        data = coll.get(self.name)
+        if data is None:
+            return {'CANCELLED'}
+        data.use_fake_user = not data.use_fake_user
+        return {'FINISHED'}
 
 
 def _materials_of(objs):
@@ -2259,8 +2287,11 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
 
     def invoke(self, context, event):
         _list_origin["xy"] = (event.mouse_x, event.mouse_y)
-        context.window_manager.qps_renaming = ""
-        return context.window_manager.invoke_popup(self, width=IMAGE_POPUP_WIDTH)
+        wm = context.window_manager
+        wm.qps_renaming = ""
+        rows = len(bpy.data.materials) if wm.qps_list_materials else len(browse_images())
+        height = (max(rows, 1) + 2) * 21 + 16           # header + rows + footer, roughly
+        return invoke_popup_centered(self, context, event, IMAGE_POPUP_WIDTH, height)
 
     def execute(self, context):
         return {'FINISHED'}
@@ -2315,13 +2346,11 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                     op = row.operator("sna.pick_image", text=img.name, icon_value=layout.icon(img),
                                       depress=(img == current))
                     op.image_name = img.name
-                draw_user_count(row, img, "sna.single_user_image", "image_name")
-                op = row.operator("sna.add_image_node", text="", icon='NODETREE')
+                selected = img == current
+                draw_user_count(row, img, "sna.single_user_image", "image_name", selected)
+                op = row.operator("sna.add_image_node", text="", icon='NODETREE', depress=selected)
                 op.image_name = img.name
-                row.prop(img, "use_fake_user", text="",
-                         icon='FAKE_USER_ON' if img.use_fake_user else 'FAKE_USER_OFF')
-                op = row.operator("sna.delete_image", text="", icon='X')
-                op.image_name = img.name
+                draw_row_tail(row, img, 'IMAGE', selected)
 
     def draw_materials(self, context, layout):
         renaming = context.window_manager.qps_renaming
@@ -2342,11 +2371,9 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 op = row.operator("sna.pick_material", text=mat.name, icon_value=layout.icon(mat),
                                   depress=(mat == current))
                 op.material_name = mat.name
-            draw_user_count(row, mat, "sna.single_user_material", "material_name")
-            row.prop(mat, "use_fake_user", text="",
-                     icon='FAKE_USER_ON' if mat.use_fake_user else 'FAKE_USER_OFF')
-            op = row.operator("sna.delete_material", text="", icon='X')
-            op.material_name = mat.name
+            selected = mat == current
+            draw_user_count(row, mat, "sna.single_user_material", "material_name", selected)
+            draw_row_tail(row, mat, 'MATERIAL', selected)
 
 
 class SNA_OT_Texture_List(bpy.types.Operator):
@@ -2537,8 +2564,8 @@ def register():
     bpy.utils.register_class(SNA_OT_Add_Image_Node)
     bpy.utils.register_class(SNA_OT_Delete_Image)
     bpy.utils.register_class(SNA_OT_Pick_Material)
-    bpy.utils.register_class(SNA_OT_Close_Popup)
     bpy.utils.register_class(SNA_OT_Single_User_Image)
+    bpy.utils.register_class(SNA_OT_Toggle_Fake_User)
     bpy.utils.register_class(SNA_OT_Single_User_Material)
     bpy.utils.register_class(SNA_OT_New_Image)
     bpy.utils.register_class(SNA_OT_New_Material)
@@ -2582,8 +2609,8 @@ def unregister():
     bpy.utils.unregister_class(SNA_OT_Delete_Material)
     bpy.utils.unregister_class(SNA_OT_New_Material)
     bpy.utils.unregister_class(SNA_OT_New_Image)
-    bpy.utils.unregister_class(SNA_OT_Close_Popup)
     bpy.utils.unregister_class(SNA_OT_Single_User_Material)
+    bpy.utils.unregister_class(SNA_OT_Toggle_Fake_User)
     bpy.utils.unregister_class(SNA_OT_Single_User_Image)
     bpy.utils.unregister_class(SNA_OT_Pick_Material)
     bpy.utils.unregister_class(SNA_OT_Delete_Image)
