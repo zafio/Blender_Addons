@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -89,6 +89,22 @@ def _on_bg_color_update(self, context):
         return
     space.shading.background_type = 'VIEWPORT'
     space.shading.background_color = self.sna_bg_color
+
+
+def _on_obj_wire_color_update(self, context):
+    """Picking an object wire color colors the selected objects (their viewport display
+    color, which Object wire coloring uses) and switches the wire coloring to Object."""
+    space = context.space_data
+    if space is None or space.type != 'VIEW_3D':
+        return
+    objs = list(getattr(context, "selected_objects", None) or [])
+    active = getattr(context, "active_object", None)
+    if active is not None and active not in objs:
+        objs.append(active)
+    r, g, b = self.sna_obj_wire_color
+    for obj in objs:
+        obj.color = (r, g, b, obj.color[3])
+    space.shading.wireframe_color_type = 'OBJECT'
 
 
 class _ShadingOperator(bpy.types.Operator):
@@ -258,6 +274,24 @@ class SNA_OT_Set_Bg_Custom(_ShadingOperator):
         return {"FINISHED"}
 
 
+class SNA_OT_Wire_Color_Object(_ShadingOperator):
+    bl_idname = "sna.wire_color_object"
+    bl_label = "Object Wire Color"
+    bl_description = "Wireframe color from each object's viewport display color"
+
+    def apply(self, space):
+        space.shading.wireframe_color_type = 'OBJECT'
+
+
+class SNA_OT_Wire_Color_Random(_ShadingOperator):
+    bl_idname = "sna.wire_color_random"
+    bl_label = "Random Wire Color"
+    bl_description = "Wireframe in a random color per object"
+
+    def apply(self, space):
+        space.shading.wireframe_color_type = 'RANDOM'
+
+
 class SNA_MT_E8F7C(bpy.types.Menu):
     bl_idname = PIE_MENU_ID
     bl_label = "Shading"
@@ -276,11 +310,24 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         swatch.prop(wm, "sna_wiresolid_color", text="")
         row.operator('sna.set_wiresolid', text='WireSolid')
 
+        # Wireframe, and below it the wire coloring: OBJ (with the objects' color) and RND
+        col = row.column(align=True)
+        line = col.row(align=True)
         # Square swatch: wire color used in Wireframe mode only
-        swatch = row.row(align=True)
+        swatch = line.row(align=True)
         swatch.ui_units_x = 1.5
         swatch.prop(wm, "sna_wire_color", text="")
-        row.operator('sna.set_wireframe_shad_5cd18', text='Wireframe')
+        line.operator('sna.set_wireframe_shad_5cd18', text='Wireframe')
+        sub = col.column(align=True)
+        sub.scale_y = 0.7
+        line = sub.row(align=True)
+        swatch = line.row(align=True)
+        swatch.ui_units_x = 1.5
+        swatch.prop(wm, "sna_obj_wire_color", text="")
+        line.operator('sna.wire_color_object', text='OBJ',
+                      depress=space.shading.wireframe_color_type == 'OBJECT')
+        sub.operator('sna.wire_color_random', text='RND',
+                     depress=space.shading.wireframe_color_type == 'RANDOM')
 
         # East
         row = pie.row(align=True)
@@ -344,6 +391,8 @@ classes = (
     SNA_OT_Set_Solid_Vcol_75D4A,
     SNA_OT_Set_Bg_Theme,
     SNA_OT_Set_Bg_Custom,
+    SNA_OT_Wire_Color_Object,
+    SNA_OT_Wire_Color_Random,
 )
 
 
@@ -377,6 +426,11 @@ def register():
         name="Background Color", description="Custom viewport background color",
         subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.05, 0.05, 0.05),
         update=_on_bg_color_update)
+    bpy.types.WindowManager.sna_obj_wire_color = bpy.props.FloatVectorProperty(
+        name="Object Wire Color", description="Viewport display color of the selected objects "
+        "(their wire color with Object wire coloring)",
+        subtype='COLOR', size=3, min=0.0, max=1.0, default=(1.0, 1.0, 1.0),
+        update=_on_obj_wire_color_update)
 
     _remove_keymaps()
 
@@ -402,6 +456,7 @@ def unregister():
     del bpy.types.WindowManager.sna_wiresolid_color
     del bpy.types.WindowManager.sna_solid_color
     del bpy.types.WindowManager.sna_bg_color
+    del bpy.types.WindowManager.sna_obj_wire_color
 
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
