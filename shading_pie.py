@@ -16,7 +16,7 @@ bl_info = {
     "author": "Zafio",
     "description": "Custom Shading Pie",
     "blender": (4, 5, 0),
-    "version": (2, 4, 6),
+    "version": (2, 5, 0),
     "location": "Z key",
     "warning": "",
     "doc_url": "",
@@ -305,12 +305,34 @@ class SNA_OT_Set_Wiresolid(_ShadingOperator):
 class SNA_OT_Set_Solid_Shad_A809D(_ShadingOperator):
     bl_idname = "sna.set_solid_shad_a809d"
     bl_label = "Solid"
-    bl_description = "Set Solid shading"
+    bl_description = "Set Solid shading, colored by each object's viewport display color"
 
     def apply(self, space):
         space.shading.type = 'SOLID'
         space.shading.light = 'STUDIO'
+        space.shading.color_type = 'OBJECT'
+        space.overlay.show_wireframes = False  # leave WireSolid
+
+
+class SNA_OT_Solid_Color_Material(_ShadingOperator):
+    bl_idname = "sna.solid_color_material"
+    bl_label = "Material Color"
+    bl_description = "Solid shading colored by the materials' viewport display color"
+
+    def apply(self, space):
+        space.shading.type = 'SOLID'
         space.shading.color_type = 'MATERIAL'
+        space.overlay.show_wireframes = False  # leave WireSolid
+
+
+class SNA_OT_Solid_Color_Random(_ShadingOperator):
+    bl_idname = "sna.solid_color_random"
+    bl_label = "Random Color"
+    bl_description = "Solid shading in a random color per object"
+
+    def apply(self, space):
+        space.shading.type = 'SOLID'
+        space.shading.color_type = 'RANDOM'
         space.overlay.show_wireframes = False  # leave WireSolid
 
 
@@ -416,7 +438,14 @@ class SNA_MT_E8F7C(bpy.types.Menu):
         swatch = row.row(align=True)
         swatch.ui_units_x = 1.5
         swatch.prop(wm, "sna_solid_color", text="")
-        row.operator('sna.set_solid_shad_a809d', text='Solid')
+        # Solid, and below it MAT / RND (solid color type)
+        col = row.column(align=True)
+        col.operator('sna.set_solid_shad_a809d', text='Solid')
+        line = col.row(align=True)
+        line.scale_y = 0.7
+        color_type = space.shading.color_type if space.shading.type == 'SOLID' else None
+        line.operator('sna.solid_color_material', text='MAT', depress=color_type == 'MATERIAL')
+        line.operator('sna.solid_color_random', text='RND', depress=color_type == 'RANDOM')
         row.operator('sna.set_solid_vcol_75d4a', text='SVcol')
         row.operator('sna.set_matcap_94fb0', text='Matcap')
         # Box with the current matcap, joined to Matcap; click: list of every matcap.
@@ -475,6 +504,8 @@ classes = (
     SNA_OT_Set_Bg_Custom,
     SNA_OT_Wire_Color_Object,
     SNA_OT_Wire_Color_Random,
+    SNA_OT_Solid_Color_Material,
+    SNA_OT_Solid_Color_Random,
 )
 
 
