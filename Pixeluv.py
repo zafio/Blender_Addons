@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 51),
+    "version": (0, 9, 52),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4678,8 +4678,7 @@ if bpy is not None:
         @classmethod
         def start(cls, context):
             s = context.scene.pixel_uv
-            if not s.preserve_texture:
-                return None
+            # always on, like Alt+G: the panel's Preserve Texture doesn't apply to these
             img = find_image(context)
             if img is None:
                 return None
