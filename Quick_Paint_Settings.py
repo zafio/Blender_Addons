@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 47),
+    "version": (0, 0, 48),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1616,11 +1616,14 @@ def wire_by_suffix(mat, node, image):
         normal_map = _helper_after(mat, node, 'NORMAL_MAP', 'ShaderNodeNormalMap', "Color")
         _link_once(mat, normal_map.outputs["Normal"], bsdf.inputs["Normal"])
         return "Normal (through a Normal Map node, Non-Color)"
-    if "Roughness" not in bsdf.inputs:
+    wired = [(out, inp) for out, inp in (("Red", "Roughness"), ("Blue", "Metallic"))
+             if inp in bsdf.inputs]
+    if not wired:
         return None
     separate = _helper_after(mat, node, 'SEPARATE_COLOR', 'ShaderNodeSeparateColor', "Color")
-    _link_once(mat, separate.outputs["Red"], bsdf.inputs["Roughness"])
-    return "Roughness (R through Separate Color, Non-Color)"
+    for out, inp in wired:
+        _link_once(mat, separate.outputs[out], bsdf.inputs[inp])
+    return "Roughness (R) and Metallic (B) through Separate Color, Non-Color"
 
 
 def active_material_image(obj):
@@ -1879,7 +1882,7 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
     bl_description = ("Add this image as an Image Texture node to the active object's material "
                       "(doesn't change what you paint on). Wired by its name's suffix: _c Base "
                       "Color, _n Normal (Normal Map node, Non-Color), _roam Roughness from R "
-                      "(Separate Color, Non-Color)")
+                      "and Metallic from B (Separate Color, Non-Color)")
     bl_options = {'REGISTER', 'UNDO'}
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
