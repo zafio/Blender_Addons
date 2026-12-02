@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 48),
+    "version": (0, 0, 49),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1566,13 +1566,13 @@ IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.tga', '.tif', '.tiff', '.exr', '.bmp', 
 
 
 def texture_suffix(image):
-    """Map type from the image name's suffix: '_c' albedo, '_n' normal, '_roam' roughness /
+    """Map type from the image name's suffix: '_c' albedo, '_n' normal, '_raom' roughness /
     AO / metal in R / G / B. Ignores the file extension and Blender's '.001' copies."""
     base = re.sub(r'\.\d{3}$', '', image.name).lower()
     root, ext = os.path.splitext(base)
     if ext in IMAGE_EXTS:
         base = root
-    for suffix in ('_roam', '_c', '_n'):
+    for suffix in ('_raom', '_c', '_n'):
         if base.endswith(suffix):
             return suffix
     return None
@@ -1881,7 +1881,7 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
     bl_label = "Add as Node"
     bl_description = ("Add this image as an Image Texture node to the active object's material "
                       "(doesn't change what you paint on). Wired by its name's suffix: _c Base "
-                      "Color, _n Normal (Normal Map node, Non-Color), _roam Roughness from R "
+                      "Color, _n Normal (Normal Map node, Non-Color), _raom Roughness from R "
                       "and Metallic from B (Separate Color, Non-Color)")
     bl_options = {'REGISTER', 'UNDO'}
 
