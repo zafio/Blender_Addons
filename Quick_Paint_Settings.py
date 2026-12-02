@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 46),
+    "version": (0, 0, 47),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -20,6 +20,7 @@ from bpy.utils import previews
 import os
 import math
 import time
+import re
 import array
 from bpy.app.handlers import persistent
 
@@ -1561,6 +1562,67 @@ def wire_to_base_color(mat, node):
     return True
 
 
+IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.tga', '.tif', '.tiff', '.exr', '.bmp', '.webp', '.hdr', '.psd')
+
+
+def texture_suffix(image):
+    """Map type from the image name's suffix: '_c' albedo, '_n' normal, '_roam' roughness /
+    AO / metal in R / G / B. Ignores the file extension and Blender's '.001' copies."""
+    base = re.sub(r'\.\d{3}$', '', image.name).lower()
+    root, ext = os.path.splitext(base)
+    if ext in IMAGE_EXTS:
+        base = root
+    for suffix in ('_roam', '_c', '_n'):
+        if base.endswith(suffix):
+            return suffix
+    return None
+
+
+def _helper_after(mat, node, node_type, bl_idname, input_name):
+    """The node of `node_type` the image's Color already feeds, else a new one to its right."""
+    tree = mat.node_tree
+    for link in tree.links:
+        if link.from_node == node and link.to_node.type == node_type:
+            return link.to_node
+    helper = tree.nodes.new(bl_idname)
+    helper.location = (node.location.x + 300, node.location.y)
+    tree.links.new(node.outputs["Color"], helper.inputs[input_name])
+    return helper
+
+
+def _link_once(mat, out_socket, in_socket):
+    if not any(l.from_socket == out_socket and l.to_socket == in_socket for l in mat.node_tree.links):
+        mat.node_tree.links.new(out_socket, in_socket)
+
+
+def wire_by_suffix(mat, node, image):
+    """Connect the image node to the main Principled BSDF by its name's suffix. Returns a short
+    description of what was wired, or None (no known suffix / no Principled BSDF)."""
+    kind = texture_suffix(image)
+    if kind is None:
+        return None
+    if kind == '_c':
+        return "Base Color" if wire_to_base_color(mat, node) else None
+    bsdf = _main_bsdf(mat)
+    if bsdf is None:
+        return None
+    try:
+        image.colorspace_settings.name = 'Non-Color'   # data, not color
+    except (AttributeError, TypeError):
+        pass
+    if kind == '_n':
+        if "Normal" not in bsdf.inputs:
+            return None
+        normal_map = _helper_after(mat, node, 'NORMAL_MAP', 'ShaderNodeNormalMap', "Color")
+        _link_once(mat, normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+        return "Normal (through a Normal Map node, Non-Color)"
+    if "Roughness" not in bsdf.inputs:
+        return None
+    separate = _helper_after(mat, node, 'SEPARATE_COLOR', 'ShaderNodeSeparateColor', "Color")
+    _link_once(mat, separate.outputs["Red"], bsdf.inputs["Roughness"])
+    return "Roughness (R through Separate Color, Non-Color)"
+
+
 def active_material_image(obj):
     """Image of the active Image Texture node / paint slot of the object's active material."""
     mat = effective_material(obj)
@@ -1815,7 +1877,9 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
     bl_idname = "sna.add_image_node"
     bl_label = "Add as Node"
     bl_description = ("Add this image as an Image Texture node to the active object's material "
-                      "(doesn't change what you paint on or the wiring)")
+                      "(doesn't change what you paint on). Wired by its name's suffix: _c Base "
+                      "Color, _n Normal (Normal Map node, Non-Color), _roam Roughness from R "
+                      "(Separate Color, Non-Color)")
     bl_options = {'REGISTER', 'UNDO'}
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
@@ -1831,6 +1895,7 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
             return {'CANCELLED'}
         mat = effective_material(context.active_object)
         node, new = ensure_image_node(mat, image)
+        wired = wire_by_suffix(mat, node, image)
         for n in mat.node_tree.nodes:
             n.select = n == node              # selected (not made active: the paint slot stays)
         for data in (mat.node_tree, mat):
@@ -1844,9 +1909,12 @@ class SNA_OT_Add_Image_Node(bpy.types.Operator):
                     if area.type == 'NODE_EDITOR':
                         area.tag_redraw()
         if new:
-            self.report({'INFO'}, f"Added '{image.name}' to {mat.name}")
+            text = f"Added '{image.name}' to {mat.name}"
         else:
-            self.report({'INFO'}, f"'{image.name}' is already a node in {mat.name} (selected it)")
+            text = f"'{image.name}' is already a node in {mat.name} (selected it)"
+        if wired:
+            text += f", wired to {wired}"
+        self.report({'INFO'}, text)
         return {'FINISHED'}
 
 
