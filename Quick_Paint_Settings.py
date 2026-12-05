@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 49),
+    "version": (0, 0, 50),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -288,6 +288,12 @@ def get_paint_symmetry(context, axis):
     attr_sym = f"use_symmetry_{axis}"
     attr_mesh = f"use_mesh_mirror_{axis}"
     attr_mirror = f"use_mirror_{axis}"
+
+    # What the tool options' Mirror X / Y / Z show and painting uses (since Blender 2.91):
+    # the mesh's own flag. The paint settings' use_symmetry_* are leftovers that can disagree.
+    obj = getattr(context, "active_object", None)
+    if obj is not None and hasattr(getattr(obj, "data", None), attr_mirror):
+        return getattr(obj.data, attr_mirror)
 
     ts = getattr(context.scene, "tool_settings", None) or getattr(context, "tool_settings", None)
     if ts:
