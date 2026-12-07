@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Tri Loop Select",
     "author": "Zafio",
-    "version": (0, 2, 0),
+    "version": (0, 2, 2),
     "blender": (4, 5, 0),
     "location": "3D View > Edit Mode: Alt+click (edge loop), Ctrl+Alt+click (edge ring)",
     "description": "Edge loop and edge ring selection that carries on through triangles: "
@@ -189,16 +189,99 @@ def _pick_clear(scored, max_angle):
     return scored[0][1]
 
 
-def loop_guess(topo, e, v, max_angle):
-    """Where the loop would stop at v: the edge that carries straight on from e (the
-    direction the loop was going), never a triangle diagonal. Sideways edges are ruled out
-    by the bend limit (not by sharing a face: next to an n-gon the straight one does)."""
-    incoming = _sub(v.co, e.other_vert(v).co)
+def _face_normal(f):
+    """Newell's normal (any polygon; doesn't rely on stored normals being up to date)."""
+    nx = ny = nz = 0.0
+    verts = [v.co for v in f.verts]
+    for i, a in enumerate(verts):
+        b = verts[(i + 1) % len(verts)]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (a[2] - b[2]) * (a[0] + b[0])
+        nz += (a[0] - b[0]) * (a[1] + b[1])
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    return (nx / length, ny / length, nz / length) if length else (0.0, 0.0, 0.0)
+
+
+def _vertex_normal(v):
+    faces = {f for e in v.link_edges for f in e.link_faces}
+    n = (0.0, 0.0, 0.0)
+    for f in faces:
+        fn = _face_normal(f)
+        n = (n[0] + fn[0], n[1] + fn[1], n[2] + fn[2])
+    return n
+
+
+def _flatten(a, n):
+    """a on the plane with normal n."""
+    nn = _dot(n, n)
+    if nn == 0:
+        return a
+    k = _dot(a, n) / nn
+    return (a[0] - k * n[0], a[1] - k * n[1], a[2] - k * n[2])
+
+
+def _loop_candidates(topo, e, v, max_angle):
+    """Edges at v that continue e within max_angle (measured along the surface), least bend
+    first, as (bend, edge)."""
+    n = _vertex_normal(v)
+    incoming = _flatten(_sub(v.co, e.other_vert(v).co), n)
     scored = []
     for x in v.link_edges:
         if x is e or topo.is_diagonal(x):
             continue
-        scored.append((_angle(incoming, _edge_dir(x, v)), x))
+        bend = _angle(incoming, _flatten(_edge_dir(x, v), n))
+        if bend <= max_angle:
+            scored.append((bend, x))
+    return sorted(scored, key=lambda c: c[0])
+
+
+LOOKAHEAD = 256   # edges a closing test may walk
+
+
+def _closes(topo, first, v, target, seen, max_angle):
+    """Whether walking on from edge `first` (leaving vertex v) gets back to vertex
+    `target` without crossing `seen` edges: the loop closes that way."""
+    e, v = first, first.other_vert(v)
+    walked = set(seen)
+    walked.add(first)
+    for _ in range(LOOKAHEAD):
+        if v is target:
+            return True
+        step = loop_next(topo, e, v)
+        nxt = step[0] if step is not None else (loop_guess(topo, e, v, max_angle)
+                                                if len(e.link_faces) == 2 else None)
+        if nxt is None or nxt in walked:
+            return False
+        walked.add(nxt)
+        e, v = nxt, nxt.other_vert(v)
+    return False
+
+
+def loop_guess_closing(topo, e, v, max_angle, target, seen):
+    """loop_guess, but where several edges are within the bend limit, the one that brings
+    the loop back round to where it started wins (two loops sharing a stretch: stay on the
+    clicked one)."""
+    candidates = _loop_candidates(topo, e, v, max_angle)
+    if len(candidates) > 1:
+        for _bend, x in candidates:
+            if x not in seen and _closes(topo, x, v, target, seen, max_angle):
+                return x
+    return loop_guess(topo, e, v, max_angle)
+
+
+def loop_guess(topo, e, v, max_angle):
+    """Where the loop would stop at v: the edge that carries straight on from e (the
+    direction the loop was going), never a triangle diagonal. Bends are measured along the
+    surface (on the plane it faces at v), so loops round a low-poly tube, which turn a lot
+    in 3D, still read as straight. Sideways edges are ruled out by the bend limit (not by
+    sharing a face: next to an n-gon the straight one does)."""
+    n = _vertex_normal(v)
+    incoming = _flatten(_sub(v.co, e.other_vert(v).co), n)
+    scored = []
+    for x in v.link_edges:
+        if x is e or topo.is_diagonal(x):
+            continue
+        scored.append((_angle(incoming, _flatten(_edge_dir(x, v), n)), x))
     return _pick_clear(scored, max_angle)
 
 
@@ -274,10 +357,13 @@ def walk_loop(topo, e0, guess_angle=None):
     used = False
     for v0 in e0.verts:
         e, v = e0, v0
+        target = e0.other_vert(v0)
         while True:
+            if v is target:
+                break   # back round to the clicked edge: the loop is closed
             step = loop_next(topo, e, v)
             if step is None and guess_angle is not None and len(e.link_faces) == 2:
-                guess = loop_guess(topo, e, v, guess_angle)
+                guess = loop_guess_closing(topo, e, v, guess_angle, target, seen)
                 step = (guess, True) if guess is not None else None
             if step is None:
                 break
@@ -373,8 +459,9 @@ class TriLoopSelectPreferences(bpy.types.AddonPreferences):
         description="Where a loop or ring would stop (poles, n-gons), carry on along the edge "
                     "that clearly continues the direction it was going")
     max_bend: bpy.props.FloatProperty(
-        name="Max Bend", default=30.0, min=1.0, max=89.0, subtype='NONE',
-        description="Largest turn (degrees) a guessed continuation may make")
+        name="Max Bend", default=40.0, min=1.0, max=89.0, subtype='NONE',
+        description="Largest turn (degrees, measured along the surface) a guessed "
+                    "continuation may make")
 
     def draw(self, context):
         row = self.layout.row()
@@ -421,7 +508,7 @@ class MESH_OT_tri_loop_select(bpy.types.Operator):
             return {'PASS_THROUGH'}   # a triangle diagonal isn't part of a loop or ring
         prefs = _prefs(context)
         if prefs is None:
-            guess = 30.0
+            guess = 40.0
         else:
             guess = prefs.max_bend if prefs.follow_direction else None
         path, used = walk_ring(topo, e0, guess) if self.ring else walk_loop(topo, e0, guess)
