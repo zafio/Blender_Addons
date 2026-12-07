@@ -90,3 +90,11 @@ Lays UV islands out on the texture's pixel grid for low poly / pixel art charact
 - Ctrl+Z / Ctrl+Shift+Z undo and redo the texture changes too (Pack, Move, Fill, Resize, Pivot Rotate / Mirror). Restore Texture is still there as a manual fallback. Remember to save the image
 - With UV Vertex Pivot Transform installed: its Ctrl+R (at 90º steps, e.g. holding Alt) and Ctrl+X carry the painted pixels too while Preserve Texture is on; the pivot snaps to the nearest pixel corner / centre so the pixels map exactly
 - Texture size comes from the image in the UV Editor (or the material's image texture), or a custom size
+
+####TRI LOOP SELECT
+Edge loop and edge ring selection in Edit Mode that carries on through triangles. Pairs of triangles that make a quad (as Tris to Quads would join them) are walked as that quad, so loops and rings no longer stop at triangulated parts.
+
+- ALT+click = Edge loop, SHIFT+ALT+click = add to / remove from the selection
+- CTRL+ALT+click = Edge ring, SHIFT+CTRL+ALT+click = add to / remove from the selection
+- When the loop or ring meets no triangles, Blender's own selection runs as usual; in Face select mode too
+- Stops, like Blender, at lone triangles, n-gons and poles (vertices with other than 4 edges once the triangle diagonals are left out)
