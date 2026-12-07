@@ -97,4 +97,4 @@ Edge loop and edge ring selection in Edit Mode that carries on through triangles
 - ALT+click = Edge loop, SHIFT+ALT+click = add to / remove from the selection
 - CTRL+ALT+click = Edge ring, SHIFT+CTRL+ALT+click = add to / remove from the selection
 - When the loop or ring meets no triangles, Blender's own selection runs as usual; in Face select mode too
-- Stops, like Blender, at lone triangles, n-gons and poles (vertices with other than 4 edges once the triangle diagonals are left out)
+- Where it would stop (poles, n-gons, lone triangles), it carries on along the edge that clearly continues the direction it was going: for loops the straightest next edge, for rings the edge across the face most parallel to the last one. It still stops when no edge is within the Max Bend angle (30° by default) or two are about equally good. Preferences: Follow Direction Where It Stops, Max Bend

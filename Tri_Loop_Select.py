@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Tri Loop Select",
     "author": "Zafio",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (4, 5, 0),
     "location": "3D View > Edit Mode: Alt+click (edge loop), Ctrl+Alt+click (edge ring)",
     "description": "Edge loop and edge ring selection that carries on through triangles: "
@@ -170,8 +170,59 @@ def ring_next(topo, e, f):
     return o, (beyond[0] if len(beyond) == 1 else None), len(faces) == 2
 
 
-def walk_ring(topo, e0):
-    """Edges of the ring through e0, and whether it went through a triangle pair."""
+###############   DIRECTION GUESS (where the topology alone would stop)
+GUESS_MARGIN = 10.0   # degrees the best candidate must beat the next one by
+
+
+def _edge_dir(e, start):
+    other = e.other_vert(start)
+    return _sub(other.co, start.co)
+
+
+def _pick_clear(scored, max_angle):
+    """The candidate with the smallest angle, if within max_angle and clearly ahead."""
+    scored = sorted(scored, key=lambda c: c[0])
+    if not scored or scored[0][0] > max_angle:
+        return None
+    if len(scored) > 1 and scored[1][0] - scored[0][0] < GUESS_MARGIN:
+        return None
+    return scored[0][1]
+
+
+def loop_guess(topo, e, v, max_angle):
+    """Where the loop would stop at v: the edge that carries straight on from e (the
+    direction the loop was going), never a triangle diagonal. Sideways edges are ruled out
+    by the bend limit (not by sharing a face: next to an n-gon the straight one does)."""
+    incoming = _sub(v.co, e.other_vert(v).co)
+    scored = []
+    for x in v.link_edges:
+        if x is e or topo.is_diagonal(x):
+            continue
+        scored.append((_angle(incoming, _edge_dir(x, v)), x))
+    return _pick_clear(scored, max_angle)
+
+
+def ring_guess(topo, e, f, max_angle):
+    """Where the ring would stop in face f (n-gon, lone triangle): the edge of f that runs
+    most parallel to e without touching it."""
+    ev = set(e.verts)
+    d = _sub(e.verts[1].co, e.verts[0].co)
+    scored = []
+    for x in f.edges:
+        if x is e or set(x.verts) & ev:
+            continue
+        a = _angle(d, _sub(x.verts[1].co, x.verts[0].co))
+        scored.append((min(a, 180.0 - a), x))
+    o = _pick_clear(scored, max_angle)
+    if o is None:
+        return None
+    beyond = [g for g in o.link_faces if g is not f]
+    return o, (beyond[0] if len(beyond) == 1 else None), True
+
+
+def walk_ring(topo, e0, guess_angle=None):
+    """Edges of the ring through e0, and whether it went through a triangle pair (or a
+    direction guess, with guess_angle set)."""
     path = [e0]
     seen = {e0}
     used = False
@@ -179,6 +230,8 @@ def walk_ring(topo, e0):
         e, face = e0, f
         while face is not None:
             step = ring_next(topo, e, face)
+            if step is None and guess_angle is not None:
+                step = ring_guess(topo, e, face, guess_angle)
             if step is None:
                 break
             o, beyond, pair = step
@@ -213,8 +266,9 @@ def loop_next(topo, e, v):
     return candidates[0], skipped
 
 
-def walk_loop(topo, e0):
-    """Edges of the loop through e0, and whether it skipped a triangle diagonal."""
+def walk_loop(topo, e0, guess_angle=None):
+    """Edges of the loop through e0, and whether it skipped a triangle diagonal (or took a
+    direction guess, with guess_angle set)."""
     path = [e0]
     seen = {e0}
     used = False
@@ -222,6 +276,9 @@ def walk_loop(topo, e0):
         e, v = e0, v0
         while True:
             step = loop_next(topo, e, v)
+            if step is None and guess_angle is not None and len(e.link_faces) == 2:
+                guess = loop_guess(topo, e, v, guess_angle)
+                step = (guess, True) if guess is not None else None
             if step is None:
                 break
             nxt, skipped = step
@@ -307,6 +364,31 @@ def _edge_visible(obj, bm, e, t, origin, trees):
     return any(f.index == index for f in e.link_faces)
 
 
+###############   PREFERENCES
+class TriLoopSelectPreferences(bpy.types.AddonPreferences):
+    bl_idname = __name__
+
+    follow_direction: bpy.props.BoolProperty(
+        name="Follow Direction Where It Stops", default=True,
+        description="Where a loop or ring would stop (poles, n-gons), carry on along the edge "
+                    "that clearly continues the direction it was going")
+    max_bend: bpy.props.FloatProperty(
+        name="Max Bend", default=30.0, min=1.0, max=89.0, subtype='NONE',
+        description="Largest turn (degrees) a guessed continuation may make")
+
+    def draw(self, context):
+        row = self.layout.row()
+        row.prop(self, "follow_direction")
+        sub = row.row()
+        sub.enabled = self.follow_direction
+        sub.prop(self, "max_bend")
+
+
+def _prefs(context):
+    addon = context.preferences.addons.get(__name__)
+    return addon.preferences if addon is not None else None
+
+
 ###############   OPERATOR
 class MESH_OT_tri_loop_select(bpy.types.Operator):
     bl_idname = "mesh.tri_loop_select"
@@ -337,7 +419,12 @@ class MESH_OT_tri_loop_select(bpy.types.Operator):
         topo = Topology()
         if topo.is_diagonal(e0):
             return {'PASS_THROUGH'}   # a triangle diagonal isn't part of a loop or ring
-        path, used = walk_ring(topo, e0) if self.ring else walk_loop(topo, e0)
+        prefs = _prefs(context)
+        if prefs is None:
+            guess = 30.0
+        else:
+            guess = prefs.max_bend if prefs.follow_direction else None
+        path, used = walk_ring(topo, e0, guess) if self.ring else walk_loop(topo, e0, guess)
         if not used:
             return {'PASS_THROUGH'}   # no triangles on the way: Blender's own selection
         self.apply(context, obj, bm, e0, path)
@@ -391,6 +478,7 @@ def _blender_click(idname, alt, ctrl):
 
 
 def register():
+    bpy.utils.register_class(TriLoopSelectPreferences)
     bpy.utils.register_class(MESH_OT_tri_loop_select)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc is None:
@@ -416,6 +504,7 @@ def unregister():
             pass
     addon_keymaps.clear()
     bpy.utils.unregister_class(MESH_OT_tri_loop_select)
+    bpy.utils.unregister_class(TriLoopSelectPreferences)
 
 
 if __name__ == "__main__":
