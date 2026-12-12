@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 54),
+    "version": (0, 9, 55),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4869,10 +4869,11 @@ if bpy is not None:
                         "instead of transparent. C while moving cycles transparent / black / copy")
         preserve_texture: BoolProperty(
             name="Preserve Texture", default=True,
-            description="Move the painted pixels with their islands so the model looks the same "
-                        "(Pack, Move Islands, Single Pixel Fill and UV Vertex Pivot Transform's 90° "
-                        "rotations / mirrors). Pack then packs every face of the edited objects. "
-                        "Ctrl+Z undoes the texture too")
+            description="Move the painted pixels with their islands so the model looks the same. "
+                        "Used by: Pack (also inside Pixel Perfect), Single Pixel Fill and UV Vertex "
+                        "Pivot Transform's 90° rotations / mirrors (Move Islands & Pixels always "
+                        "carries them). Pack then packs every face of the edited objects. Ctrl+Z "
+                        "undoes the texture too")
         seam_method: EnumProperty(
             name="Seams", items=[
                 ('MINE', "Mine Only", "Use only the seams you marked: Auto Unwrap skips Auto Seams and "
@@ -6792,8 +6793,6 @@ if bpy is not None:
                     row = box.row(align=True)
                     row.prop(s, "move_copy", text="Copy Pixels", toggle=True, icon='DUPLICATE')
                     row.prop(s, "move_fill", text="Fill", toggle=True, icon='SNAP_FACE')
-                if s.preserve_texture:
-                    box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
