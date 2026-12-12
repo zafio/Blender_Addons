@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 52),
+    "version": (0, 9, 53),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -6769,12 +6769,12 @@ if bpy is not None:
                 box.prop(s, "stack_mirrored")
                 box.separator(type='LINE')
                 box.prop(s, "preserve_texture")
-                if s.preserve_texture:
-                    box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
                 if context.space_data and context.space_data.type == 'IMAGE_EDITOR':
                     row = box.row(align=True)
                     row.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
                     row.prop(s, "move_copy", text="Copy Pixels", toggle=True, icon='DUPLICATE')
+                if s.preserve_texture:
+                    box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
