@@ -2355,12 +2355,13 @@ def lifted_cells(moving, masks, box, radius=1):
     return cells | ring, others
 
 
-def block_move_pixels(src, W, H, mv, cells, clear=(0.0, 0.0, 0.0, 0.0), keep=frozenset()):
-    """Copy of src with `cells` lifted (cleared, except those in `keep`) and pasted through mv
-    (anything with a .cell(i, j) method)."""
+def block_move_pixels(src, W, H, mv, cells, clear=(0.0, 0.0, 0.0, 0.0), keep=frozenset(),
+                      copy=False):
+    """Copy of src with `cells` lifted (cleared, except those in `keep`; copy: none cleared,
+    the originals stay) and pasted through mv (anything with a .cell(i, j) method)."""
     dst = src.copy()
     for i, j in cells:
-        if (i, j) not in keep and 0 <= i < W and 0 <= j < H:
+        if not copy and (i, j) not in keep and 0 <= i < W and 0 <= j < H:
             dst[j, i] = clear
     for i, j in cells:
         if 0 <= i < W and 0 <= j < H:
@@ -4856,6 +4857,12 @@ if bpy is not None:
             name="Stack Mirrored L/R", default=True,
             description="Islands that mirror each other across the object's X axis share the same "
                         "pixels (the +X side is laid out, the -X side is stacked on it, flipped)")
+        move_copy: BoolProperty(
+            name="Copy Pixels", default=False,
+            description="Move Islands (Alt+G) copies the painted pixels and leaves the originals in "
+                        "place, for copies or variations (e.g. Shift+D the faces, then Alt+G). Only "
+                        "the selected islands move, not the ones stacked with them. Press C while "
+                        "moving to switch between copy and cut")
         preserve_texture: BoolProperty(
             name="Preserve Texture", default=True,
             description="Move the painted pixels with their islands so the model looks the same "
@@ -5467,7 +5474,7 @@ if bpy is not None:
         bl_label = "Move Islands (Preserve Texture)"
         bl_description = ("Move the selected UV islands in whole pixels, the painted pixels move with "
                           "them (always, even with the panel's Preserve Texture off). Mouse / arrows move, R / Shift+R turn 90°, X / Y lock an axis, "
-                          "Enter / LMB confirm, Esc / RMB cancel")
+                          "C copy / cut the pixels, Enter / LMB confirm, Esc / RMB cancel")
         bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
 
         @classmethod
@@ -5501,27 +5508,34 @@ if bpy is not None:
                 self.report({'WARNING'}, "Select the islands to move")
                 return {'CANCELLED'}
             masks = [pixel_mask(isl, isl.uv, W, H) for isl in islands]
-            moving = set()
-            for g in group_overlapping(islands, masks):  # stacked partners come along
+            cut = set()
+            for g in group_overlapping(islands, masks):  # stacked partners come along...
                 if selected & set(g):
-                    moving |= set(g)
-            pts = [p for k in moving for p in islands[k].uv]
-            mx = math.floor(min(p[0] for p in pts) + 1e-6)
-            my = math.floor(min(p[1] for p in pts) + 1e-6)
-            w = max(1, math.ceil(max(p[0] for p in pts) - mx - 1e-6))
-            h = max(1, math.ceil(max(p[1] for p in pts) - my - 1e-6))
-            self.box = (mx, my, w, h)
+                    cut |= set(g)
+            # ...when cutting; copying moves only the selected islands (a Shift+D duplicate
+            # stacked on its original leaves the original where it is)
+            self.modes = {}
+            for name, moving in (("CUT", cut), ("COPY", selected)):
+                pts = [p for k in moving for p in islands[k].uv]
+                mx = math.floor(min(p[0] for p in pts) + 1e-6)
+                my = math.floor(min(p[1] for p in pts) + 1e-6)
+                w = max(1, math.ceil(max(p[0] for p in pts) - mx - 1e-6))
+                h = max(1, math.ceil(max(p[1] for p in pts) - my - 1e-6))
+                box = (mx, my, w, h)
+                if self.img:
+                    cells, others = lifted_cells(moving, masks, box, radius=max(1, s.padding))
+                else:
+                    cells, others = set(), set()
+                self.modes[name] = (moving, box, cells, others)
             self.corners = []
-            for k in moving:
+            for k in cut | selected:
                 for fid in islands[k].face_ids:
                     uvl, loops, _ = recs[fid].ref
                     for l in loops:
                         uv = l[uvl].uv
-                        self.corners.append((uvl, l, uv.x * W, uv.y * H))
-            if self.img:
-                self.cells, self.others = lifted_cells(moving, masks, self.box, radius=max(1, s.padding))
-            else:
-                self.cells, self.others = set(), set()
+                        self.corners.append((k, uvl, l, uv.x * W, uv.y * H))
+            self.copy = bool(getattr(s, "move_copy", False))
+            self.use_mode()
             self.src = read_pixels(self.img) if self.img else None
             self.rev_before = read_revs([o.name for o in self.objs])
             self.dst = None
@@ -5536,9 +5550,12 @@ if bpy is not None:
             self.apply(context)
             context.window_manager.modal_handler_add(self)
             context.workspace.status_text_set(
-                "Mouse / Arrows: move   R / Shift+R: turn 90°   X / Y: lock axis   "
+                "Mouse / Arrows: move   R / Shift+R: turn 90°   X / Y: lock axis   C: copy / cut   "
                 "Enter / LMB: confirm   Esc / RMB: cancel")
             return {'RUNNING_MODAL'}
+
+        def use_mode(self):
+            self.moving, self.box, self.cells, self.others = self.modes["COPY" if self.copy else "CUT"]
 
         def current_move(self):
             dx = round((self.mouse[0] - self.start[0]) * self.W) + self.nudge[0]
@@ -5556,18 +5573,22 @@ if bpy is not None:
                 return
             self.last = key
             W, H = self.W, self.H
-            for uvl, l, x, y in self.corners:
-                nx, ny = mv.uv(x, y)
-                l[uvl].uv = (nx / W, ny / H)
+            for k, uvl, l, x, y in self.corners:
+                if k in self.moving:
+                    nx, ny = mv.uv(x, y)
+                    l[uvl].uv = (nx / W, ny / H)
+                else:
+                    l[uvl].uv = (x / W, y / H)
             for o in self.objs:
                 bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
-            text = "Move %+d, %+d px" % (mv.dx, mv.dy)
+            text = ("COPY  " if self.copy else "") + "Move %+d, %+d px" % (mv.dx, mv.dy)
             if mv.k:
                 text += "   turned %d°" % (mv.k * 90)
             if self.axis:
                 text += "   [%s axis]" % self.axis
             if self.img is not None:
-                self.dst = block_move_pixels(self.src, W, H, mv, self.cells, keep=self.others)
+                self.dst = block_move_pixels(self.src, W, H, mv, self.cells, keep=self.others,
+                                             copy=self.copy)
                 write_pixels(self.img, self.dst)
                 dest = {mv.cell(i, j) for i, j in self.cells}
                 if dest & (self.others - self.cells):
@@ -5601,15 +5622,20 @@ if bpy is not None:
                 self.k += -1 if event.shift else 1
             elif et in ('X', 'Y'):
                 self.axis = None if self.axis == et else et
+            elif et == 'C':
+                self.copy = not self.copy
+                self.use_mode()
+                self.apply(context, force=True)
+                return {'RUNNING_MODAL'}
             elif et in ('LEFTMOUSE', 'RET', 'NUMPAD_ENTER', 'SPACE'):
-                if self.img is not None and self.last != (0, 0, 0) and self.dst is not None:
+                if self.img is not None and (self.last != (0, 0, 0) or self.copy) and self.dst is not None:
                     backup_image(self.img, self.src)
                     push_texture_undo(self.img, self.objs, self.rev_before, self.src, self.dst)
                 self.finish(context)
                 return {'FINISHED'}
             elif et in ('RIGHTMOUSE', 'ESC'):
                 W, H = self.W, self.H
-                for uvl, l, x, y in self.corners:
+                for k, uvl, l, x, y in self.corners:
                     l[uvl].uv = (x / W, y / H)
                 for o in self.objs:
                     bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
@@ -6745,7 +6771,9 @@ if bpy is not None:
                 if s.preserve_texture:
                     box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
                 if context.space_data and context.space_data.type == 'IMAGE_EDITOR':
-                    box.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
+                    row = box.row(align=True)
+                    row.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
+                    row.prop(s, "move_copy", text="Copy", toggle=True, icon='DUPLICATE')
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
