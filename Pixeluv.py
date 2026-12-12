@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 53),
+    "version": (0, 9, 54),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4858,11 +4858,15 @@ if bpy is not None:
             description="Islands that mirror each other across the object's X axis share the same "
                         "pixels (the +X side is laid out, the -X side is stacked on it, flipped)")
         move_copy: BoolProperty(
-            name="Copy Pixels", default=False,
-            description="Move Islands (Alt+G) copies the painted pixels and leaves the originals in "
-                        "place, for copies or variations (e.g. Shift+D the faces, then Alt+G). Only "
-                        "the selected islands move, not the ones stacked with them. Press C while "
-                        "moving to switch between copy and cut")
+            name="Copy Pixels", default=False, update=lambda s, c: _move_mode_set(s, "move_copy"),
+            description="Move Islands & Pixels (Alt+G) copies the painted pixels and leaves the "
+                        "originals in place, for copies or variations (e.g. Shift+D the faces, then "
+                        "Alt+G). Only the selected islands move, not the ones stacked with them. "
+                        "C while moving cycles transparent / black / copy")
+        move_fill: BoolProperty(
+            name="Fill", default=False, update=lambda s, c: _move_mode_set(s, "move_fill"),
+            description="Move Islands & Pixels (Alt+G) leaves black where the pixels were cut, "
+                        "instead of transparent. C while moving cycles transparent / black / copy")
         preserve_texture: BoolProperty(
             name="Preserve Texture", default=True,
             description="Move the painted pixels with their islands so the model looks the same "
@@ -5469,12 +5473,21 @@ if bpy is not None:
         except Exception:
             pass                 # never break the UV Editor's drawing
 
+    MOVE_MODES = ("CUT", "FILL", "COPY")    # Alt+G: transparent, black, or the pixels stay
+    FILL_BLACK = (0.0, 0.0, 0.0, 1.0)
+
+    def _move_mode_set(s, name):
+        """Copy Pixels and Fill switch each other off (neither: cut, transparent)."""
+        other = "move_fill" if name == "move_copy" else "move_copy"
+        if getattr(s, name, False) and getattr(s, other, False):
+            setattr(s, other, False)
+
     class UV_OT_pixel_move(bpy.types.Operator):
         bl_idname = "uv.pixel_move"
-        bl_label = "Move Islands (Preserve Texture)"
+        bl_label = "Move Islands & Pixels"
         bl_description = ("Move the selected UV islands in whole pixels, the painted pixels move with "
                           "them (always, even with the panel's Preserve Texture off). Mouse / arrows move, R / Shift+R turn 90°, X / Y lock an axis, "
-                          "C copy / cut the pixels, Enter / LMB confirm, Esc / RMB cancel")
+                          "C: cut (transparent) / fill (black) / copy the pixels, Enter / LMB confirm, Esc / RMB cancel")
         bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
 
         @classmethod
@@ -5534,7 +5547,8 @@ if bpy is not None:
                     for l in loops:
                         uv = l[uvl].uv
                         self.corners.append((k, uvl, l, uv.x * W, uv.y * H))
-            self.copy = bool(getattr(s, "move_copy", False))
+            self.mode = ("COPY" if getattr(s, "move_copy", False) else
+                         "FILL" if getattr(s, "move_fill", False) else "CUT")
             self.use_mode()
             self.src = read_pixels(self.img) if self.img else None
             self.rev_before = read_revs([o.name for o in self.objs])
@@ -5550,11 +5564,13 @@ if bpy is not None:
             self.apply(context)
             context.window_manager.modal_handler_add(self)
             context.workspace.status_text_set(
-                "Mouse / Arrows: move   R / Shift+R: turn 90°   X / Y: lock axis   C: copy / cut   "
+                "Mouse / Arrows: move   R / Shift+R: turn 90°   X / Y: lock axis   "
+                "C: transparent / black / copy   "
                 "Enter / LMB: confirm   Esc / RMB: cancel")
             return {'RUNNING_MODAL'}
 
         def use_mode(self):
+            self.copy = self.mode == "COPY"
             self.moving, self.box, self.cells, self.others = self.modes["COPY" if self.copy else "CUT"]
 
         def current_move(self):
@@ -5581,14 +5597,16 @@ if bpy is not None:
                     l[uvl].uv = (x / W, y / H)
             for o in self.objs:
                 bmesh.update_edit_mesh(o.data, loop_triangles=False, destructive=False)
-            text = ("COPY  " if self.copy else "") + "Move %+d, %+d px" % (mv.dx, mv.dy)
+            text = ({"CUT": "", "FILL": "FILL BLACK  ", "COPY": "COPY  "}[self.mode]
+                    + "Move %+d, %+d px" % (mv.dx, mv.dy))
             if mv.k:
                 text += "   turned %d°" % (mv.k * 90)
             if self.axis:
                 text += "   [%s axis]" % self.axis
             if self.img is not None:
-                self.dst = block_move_pixels(self.src, W, H, mv, self.cells, keep=self.others,
-                                             copy=self.copy)
+                self.dst = block_move_pixels(
+                    self.src, W, H, mv, self.cells, keep=self.others, copy=self.copy,
+                    clear=FILL_BLACK if self.mode == "FILL" else (0.0, 0.0, 0.0, 0.0))
                 write_pixels(self.img, self.dst)
                 dest = {mv.cell(i, j) for i, j in self.cells}
                 if dest & (self.others - self.cells):
@@ -5623,12 +5641,12 @@ if bpy is not None:
             elif et in ('X', 'Y'):
                 self.axis = None if self.axis == et else et
             elif et == 'C':
-                self.copy = not self.copy
+                self.mode = MOVE_MODES[(MOVE_MODES.index(self.mode) + 1) % len(MOVE_MODES)]
                 self.use_mode()
                 self.apply(context, force=True)
                 return {'RUNNING_MODAL'}
             elif et in ('LEFTMOUSE', 'RET', 'NUMPAD_ENTER', 'SPACE'):
-                if self.img is not None and (self.last != (0, 0, 0) or self.copy) and self.dst is not None:
+                if self.img is not None and (self.last != (0, 0, 0) or self.mode != "CUT") and self.dst is not None:
                     backup_image(self.img, self.src)
                     push_texture_undo(self.img, self.objs, self.rev_before, self.src, self.dst)
                 self.finish(context)
@@ -6770,9 +6788,10 @@ if bpy is not None:
                 box.separator(type='LINE')
                 box.prop(s, "preserve_texture")
                 if context.space_data and context.space_data.type == 'IMAGE_EDITOR':
+                    box.operator("uv.pixel_move", text="Move Islands & Pixels (Alt+G)", icon='VIEW_PAN')
                     row = box.row(align=True)
-                    row.operator("uv.pixel_move", text="Move Islands (Alt+G)", icon='VIEW_PAN')
                     row.prop(s, "move_copy", text="Copy Pixels", toggle=True, icon='DUPLICATE')
+                    row.prop(s, "move_fill", text="Fill", toggle=True, icon='SNAP_FACE')
                 if s.preserve_texture:
                     box.label(text="Pack, Move, Fill, Pivot Rotate / Mirror", icon='INFO')
         except Exception as exc:     # one broken section doesn't hide the rest
