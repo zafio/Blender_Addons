@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 55),
+    "version": (0, 9, 56),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -5522,10 +5522,14 @@ if bpy is not None:
                 self.report({'WARNING'}, "Select the islands to move")
                 return {'CANCELLED'}
             masks = [pixel_mask(isl, isl.uv, W, H) for isl in islands]
-            cut = set()
-            for g in group_overlapping(islands, masks):  # stacked partners come along...
-                if selected & set(g):
-                    cut |= set(g)
+            # islands stacked exactly on a selected one (same pixels: mirrored pairs, duplicates)
+            # come along when cutting; islands that only intersect it stay where they are
+            cut = set(selected)
+            for g in group_overlapping(islands, masks):
+                sel = selected & set(g)
+                for k in g:
+                    if k not in sel and any(masks[k] == masks[j] for j in sel):
+                        cut.add(k)
             # ...when cutting; copying moves only the selected islands (a Shift+D duplicate
             # stacked on its original leaves the original where it is)
             self.modes = {}
