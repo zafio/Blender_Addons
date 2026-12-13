@@ -15,6 +15,7 @@ Adds hotkeys to improve control over animation playback. At Timeline, Graph or D
 - F = Next Action (loops within action list, auto-sets preview range for each one)
 - 2 = Decreases Framerate by 5
 - 3 = Increases Framerate by 5
+- Timeline header: FPS field right after the playback buttons (shows the real rate, e.g. 29.97, when the base isn't 1)
 
 ####PROJECT PAINT TOGGLE
 Alt+S (Texture Paint mode) toggles "Occlude, Cull and Normal" at once; Alt+D toggles Bleed between 0 and its previous value.
