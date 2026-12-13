@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 7),
+    'version': (0, 8),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; bones with a key on the current frame drawn in yellow',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; bones with a key on the current frame drawn in orange-red (their custom shapes when they have one)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -329,6 +329,7 @@ def _remove_autokey_indicator():
 # Viewport Overlays > Bones popover (Pose Mode).
 KEY_FRAME_TOLERANCE = 0.01          # Blender's own threshold for "a key on this frame"
 _BONE_PATH = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\]')
+KEYED_BONE_COLOR = (1.0, 0.27, 0.05, 0.45)   # orange-red, fill alpha (outline opaque)
 _keyed_handle = None
 _keyed_cache = {}
 
@@ -395,6 +396,7 @@ def keyed_bone_names(obj, frame):
 @persistent
 def _clear_keyed_cache(*_args):
     _keyed_cache.clear()
+    _shape_cache.clear()
 
 
 def _bone_visible(pbone):
@@ -416,6 +418,39 @@ def _octahedron(matrix, length):
     return [matrix @ Vector(p) for p in local]
 
 
+def _custom_shape_matrix(obj, pbone):
+    """Where Blender draws the bone's custom shape (overlay_armature.cc,
+    draw_bone_update_disp_matrix_custom_shape): the bone's (or Override Transform bone's)
+    pose matrix, then the shape's translation, XYZ rotation, and scale times the bone
+    length (unless Scale to Bone Length is off)."""
+    from mathutils import Matrix
+    source = pbone.custom_shape_transform or pbone
+    length = pbone.bone.length if pbone.use_custom_shape_bone_size else 1.0
+    sx, sy, sz = (c * length for c in pbone.custom_shape_scale_xyz)
+    return (obj.matrix_world @ source.matrix
+            @ Matrix.Translation(pbone.custom_shape_translation)
+            @ pbone.custom_shape_rotation_euler.to_matrix().to_4x4()
+            @ Matrix.Diagonal((sx, sy, sz, 1.0)))
+
+
+_shape_cache = {}
+
+
+def _shape_geometry(shape):
+    """(vertex positions, triangles, edges) of a custom shape object's mesh, cached until
+    the next depsgraph update. None for shapes that aren't meshes."""
+    mesh = getattr(shape, "data", None)
+    if shape.type != 'MESH' or mesh is None:
+        return None
+    key = mesh.name_full
+    if key not in _shape_cache:
+        mesh.calc_loop_triangles()
+        _shape_cache[key] = ([v.co.copy() for v in mesh.vertices],
+                             [tuple(t.vertices) for t in mesh.loop_triangles],
+                             [tuple(e.vertices) for e in mesh.edges])
+    return _shape_cache[key]
+
+
 _OCT_TRIS = [(0, 2, 3), (0, 3, 4), (0, 4, 5), (0, 5, 2), (1, 3, 2), (1, 4, 3), (1, 5, 4), (1, 2, 5)]
 _OCT_LINES = [(0, 2), (0, 3), (0, 4), (0, 5), (2, 3), (3, 4), (4, 5), (5, 2),
               (1, 2), (1, 3), (1, 4), (1, 5)]
@@ -426,7 +461,7 @@ def draw_keyed_bones():
     prefs = _prefs()
     if prefs is not None and not prefs.show_keyed_bones:
         return
-    color = tuple(prefs.keyed_bone_color) if prefs is not None else (1.0, 0.8, 0.1, 0.45)
+    color = tuple(prefs.keyed_bone_color) if prefs is not None else KEYED_BONE_COLOR
     space = context.space_data
     if space is None or not getattr(space.overlay, "show_overlays", True) \
             or not getattr(space.overlay, "show_bones", True):
@@ -442,25 +477,38 @@ def draw_keyed_bones():
         if not names:
             continue
         mw = obj.matrix_world
+        use_shapes = getattr(obj.data, "show_bone_custom_shapes", True)
         for name in names:
             pbone = obj.pose.bones.get(name)
             if pbone is None or not _bone_visible(pbone):
                 continue
-            pts = _octahedron(mw @ pbone.matrix, pbone.length)
-            tris += [pts[i] for tri in _OCT_TRIS for i in tri]
-            lines += [pts[i] for seg in _OCT_LINES for i in seg]
-    if not tris:
+            geometry = _shape_geometry(pbone.custom_shape) \
+                if use_shapes and pbone.custom_shape is not None else None
+            if geometry is not None:
+                # the custom shape: its faces filled, its edges outlined
+                verts, shape_tris, shape_edges = geometry
+                m = _custom_shape_matrix(obj, pbone)
+                pts = [m @ co for co in verts]
+                tris += [pts[i] for tri in shape_tris for i in tri]
+                lines += [pts[i] for edge in shape_edges for i in edge]
+            else:
+                pts = _octahedron(mw @ pbone.matrix, pbone.length)
+                tris += [pts[i] for tri in _OCT_TRIS for i in tri]
+                lines += [pts[i] for seg in _OCT_LINES for i in seg]
+    if not tris and not lines:
         return
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_test_set('NONE')       # on top, like the bones' own overlay
-    fill = gpu.shader.from_builtin('UNIFORM_COLOR')
-    fill.bind()
-    fill.uniform_float("color", color)
-    batch_for_shader(fill, 'TRIS', {"pos": tris}).draw(fill)
+    if tris:
+        fill = gpu.shader.from_builtin('UNIFORM_COLOR')
+        fill.bind()
+        fill.uniform_float("color", color)
+        batch_for_shader(fill, 'TRIS', {"pos": tris}).draw(fill)
     wire = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
     wire.bind()
     wire.uniform_float("viewportSize", (context.region.width, context.region.height))
-    wire.uniform_float("lineWidth", 1.5 * context.preferences.system.ui_scale)
+    # thick enough to cover wire custom shapes (usually edge-only circles) drawn underneath
+    wire.uniform_float("lineWidth", 2.5 * context.preferences.system.ui_scale)
     wire.uniform_float("color", (color[0], color[1], color[2], 1.0))
     batch_for_shader(wire, 'LINES', {"pos": lines}).draw(wire)
     gpu.state.blend_set('NONE')
@@ -489,11 +537,11 @@ class FrameHotkeysPreferences(bpy.types.AddonPreferences):
 
     show_keyed_bones: bpy.props.BoolProperty(
         name="Keyed Bones", default=True, update=_redraw_all_viewports,
-        description="Draw bones that have a key on the current frame in a colour "
-                    "(3D Viewport, Pose and Object Mode)")
+        description="Draw bones that have a key on the current frame in a colour, over "
+                    "their custom shapes when they have one (3D Viewport, Pose and Object Mode)")
     keyed_bone_color: bpy.props.FloatVectorProperty(
         name="Keyed Bone Color", subtype='COLOR', size=4, min=0.0, max=1.0,
-        default=(1.0, 0.8, 0.1, 0.45), update=_redraw_all_viewports,
+        default=KEYED_BONE_COLOR, update=_redraw_all_viewports,
         description="Fill colour of keyed bones (the outline uses it without transparency)")
 
     def draw(self, context):
