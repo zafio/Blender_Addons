@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 6),
+    'version': (0, 7),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; bones with a key on the current frame drawn in yellow',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -11,6 +11,7 @@ bl_info = {
     'category': 'Render'}
 
 import math
+import re
 
 import blf
 import bpy
@@ -323,7 +324,218 @@ def _remove_autokey_indicator():
         pass
 
 
+# Keyed bones: bones with a key on the current frame drawn over in a colour (an overlay;
+# nothing in the file changes). On/off and colour in the add-on preferences and in the
+# Viewport Overlays > Bones popover (Pose Mode).
+KEY_FRAME_TOLERANCE = 0.01          # Blender's own threshold for "a key on this frame"
+_BONE_PATH = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\]')
+_keyed_handle = None
+_keyed_cache = {}
+
+
+def _prefs():
+    addon = bpy.context.preferences.addons.get(__name__)
+    return addon.preferences if addon is not None else None
+
+
+def _action_fcurves(obj):
+    """F-curves of the object's active action (its slot's channelbag on 4.4+ layered
+    actions, else the classic list)."""
+    ad = obj.animation_data
+    action = ad.action if ad is not None else None
+    if action is None:
+        return ()
+    slot = getattr(ad, "action_slot", None)
+    if slot is not None:
+        try:
+            from bpy_extras import anim_utils
+            bag = anim_utils.action_get_channelbag_for_slot(action, slot)
+            if bag is not None:
+                return bag.fcurves
+        except (ImportError, AttributeError):
+            pass
+    return getattr(action, "fcurves", ())
+
+
+def _has_key_at(fcurve, frame):
+    points = fcurve.keyframe_points
+    lo, hi = 0, len(points) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        x = points[mid].co[0]
+        if abs(x - frame) <= KEY_FRAME_TOLERANCE:
+            return True
+        if x < frame:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return False
+
+
+def keyed_bone_names(obj, frame):
+    """Names of the pose bones with a key on `frame` (cached until the next depsgraph
+    update or frame change)."""
+    ad = obj.animation_data
+    action = ad.action if ad is not None else None
+    key = (obj.name_full, getattr(action, "name_full", None), frame)
+    if key in _keyed_cache:
+        return _keyed_cache[key]
+    names = set()
+    for fc in _action_fcurves(obj):
+        m = _BONE_PATH.match(fc.data_path)
+        if m is None:
+            continue
+        name = m.group(1).replace('\\"', '"').replace('\\\\', '\\')
+        if name not in names and _has_key_at(fc, frame):
+            names.add(name)
+    _keyed_cache[key] = names
+    return names
+
+
+@persistent
+def _clear_keyed_cache(*_args):
+    _keyed_cache.clear()
+
+
+def _bone_visible(pbone):
+    bone = pbone.bone
+    if bone.hide:
+        return False
+    collections = getattr(bone, "collections", None)
+    if collections:
+        return any(getattr(c, "is_visible_effectively", getattr(c, "is_visible", True))
+                   for c in collections)
+    return True
+
+
+def _octahedron(matrix, length):
+    """World points of Blender's octahedral bone shape: head, tail and the ring at 10%."""
+    r = 0.1 * length
+    local = [(0, 0, 0), (0, length, 0), (r, r, 0), (0, r, r), (-r, r, 0), (0, r, -r)]
+    from mathutils import Vector
+    return [matrix @ Vector(p) for p in local]
+
+
+_OCT_TRIS = [(0, 2, 3), (0, 3, 4), (0, 4, 5), (0, 5, 2), (1, 3, 2), (1, 4, 3), (1, 5, 4), (1, 2, 5)]
+_OCT_LINES = [(0, 2), (0, 3), (0, 4), (0, 5), (2, 3), (3, 4), (4, 5), (5, 2),
+              (1, 2), (1, 3), (1, 4), (1, 5)]
+
+
+def draw_keyed_bones():
+    context = bpy.context
+    prefs = _prefs()
+    if prefs is not None and not prefs.show_keyed_bones:
+        return
+    color = tuple(prefs.keyed_bone_color) if prefs is not None else (1.0, 0.8, 0.1, 0.45)
+    space = context.space_data
+    if space is None or not getattr(space.overlay, "show_overlays", True) \
+            or not getattr(space.overlay, "show_bones", True):
+        return
+    scene, view_layer = context.scene, context.view_layer
+    frame = scene.frame_current_final
+    tris, lines = [], []
+    for obj in view_layer.objects:
+        if obj.type != 'ARMATURE' or obj.mode == 'EDIT' or obj.pose is None \
+                or not obj.visible_get(view_layer=view_layer):
+            continue
+        names = keyed_bone_names(obj, frame)
+        if not names:
+            continue
+        mw = obj.matrix_world
+        for name in names:
+            pbone = obj.pose.bones.get(name)
+            if pbone is None or not _bone_visible(pbone):
+                continue
+            pts = _octahedron(mw @ pbone.matrix, pbone.length)
+            tris += [pts[i] for tri in _OCT_TRIS for i in tri]
+            lines += [pts[i] for seg in _OCT_LINES for i in seg]
+    if not tris:
+        return
+    gpu.state.blend_set('ALPHA')
+    gpu.state.depth_test_set('NONE')       # on top, like the bones' own overlay
+    fill = gpu.shader.from_builtin('UNIFORM_COLOR')
+    fill.bind()
+    fill.uniform_float("color", color)
+    batch_for_shader(fill, 'TRIS', {"pos": tris}).draw(fill)
+    wire = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    wire.bind()
+    wire.uniform_float("viewportSize", (context.region.width, context.region.height))
+    wire.uniform_float("lineWidth", 1.5 * context.preferences.system.ui_scale)
+    wire.uniform_float("color", (color[0], color[1], color[2], 1.0))
+    batch_for_shader(wire, 'LINES', {"pos": lines}).draw(wire)
+    gpu.state.blend_set('NONE')
+
+
+def draw_keyed_bones_toggle(self, context):
+    prefs = _prefs()
+    if prefs is None:
+        return
+    row = self.layout.row(align=True)
+    row.prop(prefs, "show_keyed_bones", text="Keyed Bones")
+    sub = row.row(align=True)
+    sub.active = prefs.show_keyed_bones
+    sub.prop(prefs, "keyed_bone_color", text="")
+
+
+def _redraw_all_viewports(self, context):
+    try:
+        _redraw_viewports()
+    except Exception:
+        pass
+
+
+class FrameHotkeysPreferences(bpy.types.AddonPreferences):
+    bl_idname = __name__
+
+    show_keyed_bones: bpy.props.BoolProperty(
+        name="Keyed Bones", default=True, update=_redraw_all_viewports,
+        description="Draw bones that have a key on the current frame in a colour "
+                    "(3D Viewport, Pose and Object Mode)")
+    keyed_bone_color: bpy.props.FloatVectorProperty(
+        name="Keyed Bone Color", subtype='COLOR', size=4, min=0.0, max=1.0,
+        default=(1.0, 0.8, 0.1, 0.45), update=_redraw_all_viewports,
+        description="Fill colour of keyed bones (the outline uses it without transparency)")
+
+    def draw(self, context):
+        row = self.layout.row()
+        row.prop(self, "show_keyed_bones")
+        sub = row.row()
+        sub.active = self.show_keyed_bones
+        sub.prop(self, "keyed_bone_color")
+
+
+def _install_keyed_bones():
+    global _keyed_handle
+    if _keyed_handle is None:
+        _keyed_handle = bpy.types.SpaceView3D.draw_handler_add(
+            draw_keyed_bones, (), 'WINDOW', 'POST_VIEW')
+    for handlers in (bpy.app.handlers.depsgraph_update_post, bpy.app.handlers.frame_change_post):
+        if _clear_keyed_cache not in handlers:
+            handlers.append(_clear_keyed_cache)
+    panel = getattr(bpy.types, "VIEW3D_PT_overlay_bones", None)
+    if panel is not None:
+        panel.append(draw_keyed_bones_toggle)
+
+
+def _remove_keyed_bones():
+    global _keyed_handle
+    if _keyed_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_keyed_handle, 'WINDOW')
+        _keyed_handle = None
+    for handlers in (bpy.app.handlers.depsgraph_update_post, bpy.app.handlers.frame_change_post):
+        if _clear_keyed_cache in handlers:
+            handlers.remove(_clear_keyed_cache)
+    panel = getattr(bpy.types, "VIEW3D_PT_overlay_bones", None)
+    if panel is not None:
+        try:
+            panel.remove(draw_keyed_bones_toggle)
+        except Exception:
+            pass
+    _keyed_cache.clear()
+
+
 classes = (
+    FrameHotkeysPreferences,
     DOPESHEET_OT_next_action,
     DOPESHEET_OT_previous_action,
     RENDER_OT_set_fps_increase,
@@ -357,6 +569,7 @@ def register():
         bpy.utils.register_class(cls)
     _install_fps_field()
     _install_autokey_indicator()
+    _install_keyed_bones()
 
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -370,6 +583,7 @@ def register():
 def unregister():
     _remove_fps_field()
     _remove_autokey_indicator()
+    _remove_keyed_bones()
     for km, kmi in addon_keymaps:
         km.keymap_items.remove(kmi)
     addon_keymaps.clear()

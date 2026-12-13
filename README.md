@@ -17,6 +17,7 @@ Adds hotkeys to improve control over animation playback. At Timeline, Graph or D
 - 3 = Increases Framerate by 5
 - Timeline header: FPS field right after the playback buttons (shows the real rate, e.g. 29.97, when the base isn't 1)
 - 3D Viewport: red dot and "Auto Key On" at the top centre while auto keying is on
+- 3D Viewport: bones with a key on the current frame are drawn over in yellow (on/off and colour in Viewport Overlays > Bones, or the add-on preferences)
 
 ####PROJECT PAINT TOGGLE
 Alt+S (Texture Paint mode) toggles "Occlude, Cull and Normal" at once; Alt+D toggles Bleed between 0 and its previous value.
