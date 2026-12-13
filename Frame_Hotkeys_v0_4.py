@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 5),
+    'version': (0, 6),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -12,7 +12,11 @@ bl_info = {
 
 import math
 
+import blf
 import bpy
+import gpu
+from bpy.app.handlers import persistent
+from gpu_extras.batch import batch_for_shader
 
 
 class AreaPollMixin:
@@ -223,6 +227,102 @@ def _remove_fps_field():
     _original_draw_header = None
 
 
+# "Auto Key On" in the 3D Viewport: red dot + text at the top centre while auto keying is on
+AUTOKEY_TEXT = "Auto Key On"
+AUTOKEY_RED = (0.9, 0.1, 0.1, 1.0)
+_autokey_handle = None
+_msgbus_owner = object()
+
+
+def _circle(cx, cy, r, segments=24):
+    pts = [(cx, cy)]
+    for i in range(segments + 1):
+        a = 2 * math.pi * i / segments
+        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def draw_autokey_indicator():
+    context = bpy.context
+    tool_settings = getattr(context.scene, "tool_settings", None) if context.scene else None
+    if tool_settings is None or not tool_settings.use_keyframe_insert_auto:
+        return
+    region = context.region
+    if region is None:
+        return
+    scale = context.preferences.system.ui_scale
+    font = 0
+    blf.size(font, 13 * scale)
+    text_w, text_h = blf.dimensions(font, AUTOKEY_TEXT)
+    radius = 5 * scale
+    gap = 6 * scale
+    total = radius * 2 + gap + text_w
+    x0 = (region.width - total) / 2
+    y = region.height - 28 * scale          # below the top edge (header / tool header)
+
+    gpu.state.blend_set('ALPHA')
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    batch = batch_for_shader(shader, 'TRI_FAN', {"pos": _circle(x0 + radius, y, radius)})
+    shader.bind()
+    shader.uniform_float("color", AUTOKEY_RED)
+    batch.draw(shader)
+    gpu.state.blend_set('NONE')
+
+    blf.position(font, x0 + radius * 2 + gap, y - text_h / 2 + 1 * scale, 0)
+    blf.color(font, 1.0, 1.0, 1.0, 0.95)
+    blf.enable(font, blf.SHADOW)
+    blf.shadow(font, 3, 0.0, 0.0, 0.0, 0.8)
+    blf.shadow_offset(font, 1, -1)
+    blf.draw(font, AUTOKEY_TEXT)
+    blf.disable(font, blf.SHADOW)
+
+
+def _redraw_viewports():
+    wm = bpy.context.window_manager
+    for window in getattr(wm, "windows", ()):
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+
+
+def _subscribe_autokey():
+    """Redraw the viewports as soon as auto keying is toggled (the 3D Viewport doesn't
+    redraw for that by itself)."""
+    bpy.msgbus.clear_by_owner(_msgbus_owner)
+    bpy.msgbus.subscribe_rna(
+        key=(bpy.types.ToolSettings, "use_keyframe_insert_auto"),
+        owner=_msgbus_owner, args=(), notify=_redraw_viewports)
+
+
+@persistent
+def _resubscribe_on_load(_dummy):
+    _subscribe_autokey()   # subscriptions are dropped when a file loads
+
+
+def _install_autokey_indicator():
+    global _autokey_handle
+    if _autokey_handle is None:
+        _autokey_handle = bpy.types.SpaceView3D.draw_handler_add(
+            draw_autokey_indicator, (), 'WINDOW', 'POST_PIXEL')
+    _subscribe_autokey()
+    if _resubscribe_on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_resubscribe_on_load)
+
+
+def _remove_autokey_indicator():
+    global _autokey_handle
+    if _autokey_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_autokey_handle, 'WINDOW')
+        _autokey_handle = None
+    bpy.msgbus.clear_by_owner(_msgbus_owner)
+    if _resubscribe_on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_resubscribe_on_load)
+    try:
+        _redraw_viewports()
+    except Exception:
+        pass
+
+
 classes = (
     DOPESHEET_OT_next_action,
     DOPESHEET_OT_previous_action,
@@ -256,6 +356,7 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     _install_fps_field()
+    _install_autokey_indicator()
 
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -268,6 +369,7 @@ def register():
 
 def unregister():
     _remove_fps_field()
+    _remove_autokey_indicator()
     for km, kmi in addon_keymaps:
         km.keymap_items.remove(kmi)
     addon_keymaps.clear()
