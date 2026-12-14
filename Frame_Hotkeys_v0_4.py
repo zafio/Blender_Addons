@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 8),
+    'version': (0, 9),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; bones with a key on the current frame drawn in orange-red (their custom shapes when they have one)',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -410,14 +410,6 @@ def _bone_visible(pbone):
     return True
 
 
-def _octahedron(matrix, length):
-    """World points of Blender's octahedral bone shape: head, tail and the ring at 10%."""
-    r = 0.1 * length
-    local = [(0, 0, 0), (0, length, 0), (r, r, 0), (0, r, r), (-r, r, 0), (0, r, -r)]
-    from mathutils import Vector
-    return [matrix @ Vector(p) for p in local]
-
-
 def _custom_shape_matrix(obj, pbone):
     """Where Blender draws the bone's custom shape (overlay_armature.cc,
     draw_bone_update_disp_matrix_custom_shape): the bone's (or Override Transform bone's)
@@ -436,24 +428,45 @@ def _custom_shape_matrix(obj, pbone):
 _shape_cache = {}
 
 
-def _shape_geometry(shape):
-    """(vertex positions, triangles, edges) of a custom shape object's mesh, cached until
-    the next depsgraph update. None for shapes that aren't meshes."""
+def _shape_center(shape):
+    """Centre of a custom shape mesh's bounding box (in the shape's own space), cached until
+    the next depsgraph update. None for shapes that aren't meshes or have no vertices."""
     mesh = getattr(shape, "data", None)
     if shape.type != 'MESH' or mesh is None:
         return None
     key = mesh.name_full
     if key not in _shape_cache:
-        mesh.calc_loop_triangles()
-        _shape_cache[key] = ([v.co.copy() for v in mesh.vertices],
-                             [tuple(t.vertices) for t in mesh.loop_triangles],
-                             [tuple(e.vertices) for e in mesh.edges])
+        cos = [v.co for v in mesh.vertices]
+        _shape_cache[key] = (tuple((min(c[i] for c in cos) + max(c[i] for c in cos)) / 2
+                                   for i in range(3)) if cos else None)
     return _shape_cache[key]
 
 
-_OCT_TRIS = [(0, 2, 3), (0, 3, 4), (0, 4, 5), (0, 5, 2), (1, 3, 2), (1, 4, 3), (1, 5, 4), (1, 2, 5)]
-_OCT_LINES = [(0, 2), (0, 3), (0, 4), (0, 5), (2, 3), (3, 4), (4, 5), (5, 2),
-              (1, 2), (1, 3), (1, 4), (1, 5)]
+def keyed_bone_point(obj, pbone):
+    """Where a keyed bone's dot goes (world space): the centre of its custom shape when it
+    has one and the armature shows them, else halfway along the bone."""
+    from mathutils import Vector
+    if pbone.custom_shape is not None and getattr(obj.data, "show_bone_custom_shapes", True):
+        center = _shape_center(pbone.custom_shape)
+        if center is not None:
+            return _custom_shape_matrix(obj, pbone) @ Vector(center)
+    return obj.matrix_world @ ((pbone.head + pbone.tail) / 2)
+
+
+def _disc(cx, cy, r, segments=20):
+    """A filled circle as triangles."""
+    tris = []
+    prev = (cx + r, cy)
+    for i in range(1, segments + 1):
+        a = 2 * math.pi * i / segments
+        cur = (cx + r * math.cos(a), cy + r * math.sin(a))
+        tris += [(cx, cy), prev, cur]
+        prev = cur
+    return tris
+
+
+KEYED_DOT_RADIUS = 6.0      # pixels, times the UI scale
+KEYED_DOT_RIM = 1.5
 
 
 def draw_keyed_bones():
@@ -466,9 +479,15 @@ def draw_keyed_bones():
     if space is None or not getattr(space.overlay, "show_overlays", True) \
             or not getattr(space.overlay, "show_bones", True):
         return
+    region, rv3d = context.region, context.region_data
+    if region is None or rv3d is None:
+        return
+    from bpy_extras.view3d_utils import location_3d_to_region_2d
     scene, view_layer = context.scene, context.view_layer
     frame = scene.frame_current_final
-    tris, lines = [], []
+    scale = context.preferences.system.ui_scale
+    radius = KEYED_DOT_RADIUS * scale
+    rim, dots = [], []
     for obj in view_layer.objects:
         if obj.type != 'ARMATURE' or obj.mode == 'EDIT' or obj.pose is None \
                 or not obj.visible_get(view_layer=view_layer):
@@ -476,41 +495,24 @@ def draw_keyed_bones():
         names = keyed_bone_names(obj, frame)
         if not names:
             continue
-        mw = obj.matrix_world
-        use_shapes = getattr(obj.data, "show_bone_custom_shapes", True)
         for name in names:
             pbone = obj.pose.bones.get(name)
             if pbone is None or not _bone_visible(pbone):
                 continue
-            geometry = _shape_geometry(pbone.custom_shape) \
-                if use_shapes and pbone.custom_shape is not None else None
-            if geometry is not None:
-                # the custom shape: its faces filled, its edges outlined
-                verts, shape_tris, shape_edges = geometry
-                m = _custom_shape_matrix(obj, pbone)
-                pts = [m @ co for co in verts]
-                tris += [pts[i] for tri in shape_tris for i in tri]
-                lines += [pts[i] for edge in shape_edges for i in edge]
-            else:
-                pts = _octahedron(mw @ pbone.matrix, pbone.length)
-                tris += [pts[i] for tri in _OCT_TRIS for i in tri]
-                lines += [pts[i] for seg in _OCT_LINES for i in seg]
-    if not tris and not lines:
+            p = location_3d_to_region_2d(region, rv3d, keyed_bone_point(obj, pbone))
+            if p is None:
+                continue
+            rim += _disc(p[0], p[1], radius + KEYED_DOT_RIM * scale)
+            dots += _disc(p[0], p[1], radius)
+    if not dots:
         return
     gpu.state.blend_set('ALPHA')
-    gpu.state.depth_test_set('NONE')       # on top, like the bones' own overlay
-    if tris:
-        fill = gpu.shader.from_builtin('UNIFORM_COLOR')
-        fill.bind()
-        fill.uniform_float("color", color)
-        batch_for_shader(fill, 'TRIS', {"pos": tris}).draw(fill)
-    wire = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
-    wire.bind()
-    wire.uniform_float("viewportSize", (context.region.width, context.region.height))
-    # thick enough to cover wire custom shapes (usually edge-only circles) drawn underneath
-    wire.uniform_float("lineWidth", 2.5 * context.preferences.system.ui_scale)
-    wire.uniform_float("color", (color[0], color[1], color[2], 1.0))
-    batch_for_shader(wire, 'LINES', {"pos": lines}).draw(wire)
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    shader.bind()
+    shader.uniform_float("color", (0.0, 0.0, 0.0, 0.7))          # dark rim: shows on any colour
+    batch_for_shader(shader, 'TRIS', {"pos": rim}).draw(shader)
+    shader.uniform_float("color", (color[0], color[1], color[2], 1.0))
+    batch_for_shader(shader, 'TRIS', {"pos": dots}).draw(shader)
     gpu.state.blend_set('NONE')
 
 
@@ -537,12 +539,12 @@ class FrameHotkeysPreferences(bpy.types.AddonPreferences):
 
     show_keyed_bones: bpy.props.BoolProperty(
         name="Keyed Bones", default=True, update=_redraw_all_viewports,
-        description="Draw bones that have a key on the current frame in a colour, over "
-                    "their custom shapes when they have one (3D Viewport, Pose and Object Mode)")
+        description="Mark bones that have a key on the current frame with a dot (on their "
+                    "custom shape when they have one; 3D Viewport, Pose and Object Mode)")
     keyed_bone_color: bpy.props.FloatVectorProperty(
         name="Keyed Bone Color", subtype='COLOR', size=4, min=0.0, max=1.0,
         default=KEYED_BONE_COLOR, update=_redraw_all_viewports,
-        description="Fill colour of keyed bones (the outline uses it without transparency)")
+        description="Colour of the keyed-bone dots")
 
     def draw(self, context):
         row = self.layout.row()
@@ -556,7 +558,7 @@ def _install_keyed_bones():
     global _keyed_handle
     if _keyed_handle is None:
         _keyed_handle = bpy.types.SpaceView3D.draw_handler_add(
-            draw_keyed_bones, (), 'WINDOW', 'POST_VIEW')
+            draw_keyed_bones, (), 'WINDOW', 'POST_PIXEL')
     for handlers in (bpy.app.handlers.depsgraph_update_post, bpy.app.handlers.frame_change_post):
         if _clear_keyed_cache not in handlers:
             handlers.append(_clear_keyed_cache)
