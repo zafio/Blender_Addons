@@ -1,7 +1,7 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 9, 1),
+    'version': (0, 9, 2),
     'blender': (4, 5, 0),
     'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame',
     'warning': '',
@@ -465,8 +465,8 @@ def _disc(cx, cy, r, segments=20):
     return tris
 
 
-KEYED_DOT_RADIUS = 4.8      # pixels, times the UI scale
-KEYED_DOT_RIM = 1.2
+KEYED_DOT_RADIUS = 3.84     # pixels, times the UI scale
+KEYED_DOT_RIM = 1.0
 
 
 def draw_keyed_bones():
