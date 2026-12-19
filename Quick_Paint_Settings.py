@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 51),
+    "version": (0, 0, 52),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1987,6 +1987,11 @@ def _brush_reference(paint):
     return (ref.asset_library_type, ref.asset_library_identifier, ref.relative_asset_identifier)
 
 
+def _brush_name(paint):
+    brush = getattr(paint, "brush", None)
+    return brush.name_full if brush is not None else None
+
+
 @persistent
 def _keep_brush_undo_pre(*_args):
     _brush_before_undo.clear()
@@ -1998,25 +2003,40 @@ def _keep_brush_undo_pre(*_args):
         name, paint = _active_paint(context)
         ref = _brush_reference(paint) if paint is not None else None
         if ref is not None:
-            _brush_before_undo.update(paint=name, ref=ref)
+            _brush_before_undo.update(paint=name, ref=ref, brush=_brush_name(paint))
     except Exception:
         pass
 
 
+UNDO_WATCH_TIME = 0.5        # seconds after an undo to watch for the brush being switched back
+UNDO_WATCH_STEP = 0.02
+_undo_watch = {}
+
+
 @persistent
 def _keep_brush_undo_post(*_args):
+    """Blender may switch the brush back during the undo or a moment after (when the tool
+    system refreshes), so the brush is checked for a short while after the undo."""
     if not _brush_before_undo:
         return
-    before = dict(_brush_before_undo)
+    _undo_watch.clear()
+    _undo_watch.update(_brush_before_undo, left=UNDO_WATCH_TIME)
     _brush_before_undo.clear()
-    try:
-        name, paint = _active_paint(bpy.context)
-    except Exception:
-        return
-    if paint is None or name != before["paint"] or _brush_reference(paint) == before["ref"]:
-        return
-    # activate it after the undo has finished (not from inside the undo handler)
-    bpy.app.timers.register(lambda: _restore_brush(before), first_interval=0.0)
+    if not bpy.app.timers.is_registered(_watch_brush_after_undo):
+        bpy.app.timers.register(_watch_brush_after_undo, first_interval=0.0)
+
+
+def _watch_brush_after_undo():
+    if not _undo_watch:
+        return None
+    if _restore_brush(_undo_watch):
+        _undo_watch.clear()          # switched back: done
+        return None
+    _undo_watch["left"] -= UNDO_WATCH_STEP
+    if _undo_watch["left"] <= 0:
+        _undo_watch.clear()
+        return None
+    return UNDO_WATCH_STEP
 
 
 def _paint_areas():
@@ -2029,7 +2049,8 @@ def _paint_areas():
 
 
 def _restore_brush(before):
-    """Activate the brush noted before the undo again, from an area painting in that mode."""
+    """Activate the brush noted before the undo again, from an area painting in that mode.
+    True once it had to (or failed to), False while the brush is still the noted one."""
     library_type, library_id, relative_id = before["ref"]
     for window, area, region in _paint_areas():
         try:
@@ -2037,15 +2058,18 @@ def _restore_brush(before):
                 name, paint = _active_paint(bpy.context)
                 if paint is None or name != before["paint"]:
                     continue
-                if _brush_reference(paint) != before["ref"]:
-                    bpy.ops.brush.asset_activate(asset_library_type=library_type,
-                                                 asset_library_identifier=library_id,
-                                                 relative_asset_identifier=relative_id)
-                return None
+                # the asset reference and the brush itself: undo may swap either
+                if _brush_reference(paint) == before["ref"] and _brush_name(paint) == before["brush"]:
+                    return False
+                bpy.ops.brush.asset_activate(asset_library_type=library_type,
+                                             asset_library_identifier=library_id,
+                                             relative_asset_identifier=relative_id)
+                print(f"Quick Paint Settings: undo switched the brush, kept '{relative_id.rsplit('/', 1)[-1]}'")
+                return True
         except Exception as exc:
             print("Quick Paint Settings: couldn't keep the brush after undo:", exc)
-            return None
-    return None
+            return True
+    return False
 
 
 _UNDO_HANDLERS = (("undo_pre", _keep_brush_undo_pre), ("undo_post", _keep_brush_undo_post),
@@ -2065,6 +2089,9 @@ def unregister_keep_brush_on_undo():
         if fn in handlers:
             handlers.remove(fn)
     _brush_before_undo.clear()
+    _undo_watch.clear()
+    if bpy.app.timers.is_registered(_watch_brush_after_undo):
+        bpy.app.timers.unregister(_watch_brush_after_undo)
 
 
 class SNA_OT_Delete_Image(bpy.types.Operator):
