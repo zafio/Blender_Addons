@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 50),
+    "version": (0, 0, 51),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1936,9 +1936,16 @@ class SNA_AddonPreferences(bpy.types.AddonPreferences):
                     "Off: delete right away",
         default=False,
     )
+    keep_brush_on_undo: bpy.props.BoolProperty(
+        name="Keep brush on undo",
+        description="Ctrl+Z / Shift+Ctrl+Z undo strokes without switching back to the brush you "
+                    "had earlier (Blender's undo restores it along with the painting)",
+        default=True,
+    )
 
     def draw(self, context):
         self.layout.prop(self, "delete_prompt")
+        self.layout.prop(self, "keep_brush_on_undo")
 
 
 def addon_preferences(context):
@@ -1949,6 +1956,115 @@ def addon_preferences(context):
 def delete_prompt_enabled(context):
     prefs = addon_preferences(context)
     return False if prefs is None else prefs.delete_prompt
+
+
+# ---- Keep the brush on undo: Blender's undo of a stroke also brings back the brush (and its
+# tool) that was active at an earlier undo step, since brush switches aren't undo steps of their
+# own. The brush in use before undo / redo is noted and activated again afterwards.
+_PAINT_MODES = {'PAINT_TEXTURE': "image_paint", 'PAINT_VERTEX': "vertex_paint",
+                'PAINT_WEIGHT': "weight_paint", 'SCULPT': "sculpt"}
+_brush_before_undo = {}
+
+
+def _active_paint(context):
+    """(paint settings name, paint settings) for the paint mode in use, or (None, None)."""
+    ts = getattr(context, "tool_settings", None) or getattr(context.scene, "tool_settings", None)
+    if ts is None:
+        return None, None
+    name = _PAINT_MODES.get(getattr(context, "mode", None))
+    if name is None:
+        space = getattr(context, "space_data", None)
+        if getattr(space, "type", None) == 'IMAGE_EDITOR' and getattr(space, "ui_mode", None) == 'PAINT':
+            name = "image_paint"
+    paint = getattr(ts, name, None) if name else None
+    return (name, paint) if paint is not None else (None, None)
+
+
+def _brush_reference(paint):
+    ref = getattr(paint, "brush_asset_reference", None)
+    if ref is None:
+        return None
+    return (ref.asset_library_type, ref.asset_library_identifier, ref.relative_asset_identifier)
+
+
+@persistent
+def _keep_brush_undo_pre(*_args):
+    _brush_before_undo.clear()
+    try:
+        context = bpy.context
+        prefs = addon_preferences(context)
+        if prefs is not None and not prefs.keep_brush_on_undo:
+            return
+        name, paint = _active_paint(context)
+        ref = _brush_reference(paint) if paint is not None else None
+        if ref is not None:
+            _brush_before_undo.update(paint=name, ref=ref)
+    except Exception:
+        pass
+
+
+@persistent
+def _keep_brush_undo_post(*_args):
+    if not _brush_before_undo:
+        return
+    before = dict(_brush_before_undo)
+    _brush_before_undo.clear()
+    try:
+        name, paint = _active_paint(bpy.context)
+    except Exception:
+        return
+    if paint is None or name != before["paint"] or _brush_reference(paint) == before["ref"]:
+        return
+    # activate it after the undo has finished (not from inside the undo handler)
+    bpy.app.timers.register(lambda: _restore_brush(before), first_interval=0.0)
+
+
+def _paint_areas():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
+                region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+                if region is not None:
+                    yield window, area, region
+
+
+def _restore_brush(before):
+    """Activate the brush noted before the undo again, from an area painting in that mode."""
+    library_type, library_id, relative_id = before["ref"]
+    for window, area, region in _paint_areas():
+        try:
+            with bpy.context.temp_override(window=window, area=area, region=region):
+                name, paint = _active_paint(bpy.context)
+                if paint is None or name != before["paint"]:
+                    continue
+                if _brush_reference(paint) != before["ref"]:
+                    bpy.ops.brush.asset_activate(asset_library_type=library_type,
+                                                 asset_library_identifier=library_id,
+                                                 relative_asset_identifier=relative_id)
+                return None
+        except Exception as exc:
+            print("Quick Paint Settings: couldn't keep the brush after undo:", exc)
+            return None
+    return None
+
+
+_UNDO_HANDLERS = (("undo_pre", _keep_brush_undo_pre), ("undo_post", _keep_brush_undo_post),
+                  ("redo_pre", _keep_brush_undo_pre), ("redo_post", _keep_brush_undo_post))
+
+
+def register_keep_brush_on_undo():
+    for attr, fn in _UNDO_HANDLERS:
+        handlers = getattr(bpy.app.handlers, attr)
+        if fn not in handlers:
+            handlers.append(fn)
+
+
+def unregister_keep_brush_on_undo():
+    for attr, fn in _UNDO_HANDLERS:
+        handlers = getattr(bpy.app.handlers, attr)
+        if fn in handlers:
+            handlers.remove(fn)
+    _brush_before_undo.clear()
 
 
 class SNA_OT_Delete_Image(bpy.types.Operator):
@@ -2704,6 +2820,7 @@ def sn_unregister_properties():
 ###############   REGISTER ADDON
 def register():
     bpy.utils.register_class(SNA_AddonPreferences)
+    register_keep_brush_on_undo()
     sn_register_icons()
     sn_register_properties()
     bpy.utils.register_class(SNA_OT_Toggle_X_Mirror)
@@ -2746,6 +2863,7 @@ def register():
 
 ###############   UNREGISTER ADDON
 def unregister():
+    unregister_keep_brush_on_undo()
     sn_unregister_icons()
     sn_unregister_properties()
     for key in addon_keymaps:
