@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 57),
+    "version": (0, 9, 58),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -187,6 +187,24 @@ def find_islands(recs):
         isl.scale = max(sc_area.items(), key=lambda kv: kv[1])[0] if sc_area else 1.0
         islands.append(isl)
     return islands
+
+
+def split_islands(recs, islands, keep_face):
+    """Islands cut along the selection: an island with both selected faces (keep_face(face id)
+    true) and unselected ones becomes the islands of each part, so the selected faces can move
+    on their own (their shared corners are torn apart). Other islands are left as they are."""
+    out = []
+    for isl in islands:
+        chosen = [f for f in isl.face_ids if keep_face(f)]
+        if not chosen or len(chosen) == len(isl.face_ids):
+            out.append(isl)
+            continue
+        rest = [f for f in isl.face_ids if not keep_face(f)]
+        for part in (chosen, rest):
+            for sub in find_islands([recs[f] for f in part]):
+                sub.face_ids = [part[i] for i in sub.face_ids]
+                out.append(sub)
+    return out
 
 
 def harmonize_parts(parts, centres, normals, areas, links, overlap=0.5):
@@ -4868,6 +4886,11 @@ if bpy is not None:
                         "or variations (e.g. Shift+D the faces, then Alt+G). Only the selected "
                         "islands move, not the ones stacked with them. C while moving (Alt+G) cycles "
                         "transparent / black / copy")
+        move_faces_only: BoolProperty(
+            name="Selected Faces Only", default=False,
+            description="Move Islands & Pixels (Alt+G) moves only the selected faces and their "
+                        "pixels, tearing them off the rest of their island, instead of whole "
+                        "islands")
         move_fill: BoolProperty(
             name="Fill", default=False, update=lambda s, c: _move_mode_set(s, "move_fill"),
             description="Move Islands & Pixels (Alt+G) and UV Vertex Pivot Transform's rotate / "
@@ -5492,7 +5515,8 @@ if bpy is not None:
     class UV_OT_pixel_move(bpy.types.Operator):
         bl_idname = "uv.pixel_move"
         bl_label = "Move Islands & Pixels"
-        bl_description = ("Move the selected UV islands in whole pixels, the painted pixels move with "
+        bl_description = ("Move the selected UV islands (or only the selected faces, with Faces Only) in "
+                          "whole pixels, the painted pixels move with "
                           "them (always, even with the panel's Preserve Texture off). Mouse / arrows move, R / Shift+R turn 90°, X / Y lock an axis, "
                           "C: cut (transparent) / fill (black) / copy the pixels, Enter / LMB confirm, Esc / RMB cancel")
         bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
@@ -5517,6 +5541,12 @@ if bpy is not None:
             self.objs, recs = collect(context, W, H, all_faces=True)
             self.bms = list(_KEEP_BMESH)  # keep the loops valid for the whole modal
             islands = find_islands(recs)
+            if getattr(s, "move_faces_only", False):
+                # only the selected faces move: islands are cut along the selection
+                def face_selected(fid):
+                    uvl, loops, _ = recs[fid].ref
+                    return uv_selected(context, loops[0].face, uvl)
+                islands = split_islands(recs, islands, face_selected)
             selected = set()
             for k, isl in enumerate(islands):
                 for fid in isl.face_ids:
@@ -6803,6 +6833,7 @@ if bpy is not None:
                     row = box.row(align=True)
                     row.prop(s, "move_copy", text="Copy Pixels", toggle=True, icon='DUPLICATE')
                     row.prop(s, "move_fill", text="Fill", toggle=True, icon='SNAP_FACE')
+                    row.prop(s, "move_faces_only", text="Faces Only", toggle=True, icon='FACESEL')
         except Exception as exc:     # one broken section doesn't hide the rest
             _panel_error(layout, exc)
 
