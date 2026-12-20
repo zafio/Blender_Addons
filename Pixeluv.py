@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pixeluv",
     "author": "Zafio",
-    "version": (0, 9, 56),
+    "version": (0, 9, 57),
     "blender": (4, 5, 0),
     "location": "UV Editor / 3D View (Edit Mode) > Sidebar > Pixel UV, and the UV menus",
     "description": "Straightens, scales, snaps and packs UV islands onto the texture's pixel grid "
@@ -4708,6 +4708,9 @@ if bpy is not None:
             self.rev_before = read_revs([o.name for o in self.objs])
             self.state = None
             self.cur = None
+            # the panel's Copy Pixels / Fill, as for Alt+G: originals stay, or black where cut
+            self.copy = bool(getattr(s, "move_copy", False))
+            self.clear = FILL_BLACK if getattr(s, "move_fill", False) else (0.0, 0.0, 0.0, 0.0)
             return self
 
         def snap_pivot(self, uv, kind):
@@ -4726,7 +4729,8 @@ if bpy is not None:
                 write_pixels(self.img, self.src)
                 self.state = None
                 return mv is not None and A == ROTATIONS[0]
-            self.dst = block_move_pixels(self.src, self.W, self.H, mv, self.cells, keep=self.others)
+            self.dst = block_move_pixels(self.src, self.W, self.H, mv, self.cells, keep=self.others,
+                                         copy=self.copy, clear=self.clear)
             write_pixels(self.img, self.dst)
             self.state = A
             return True
@@ -4859,14 +4863,16 @@ if bpy is not None:
                         "pixels (the +X side is laid out, the -X side is stacked on it, flipped)")
         move_copy: BoolProperty(
             name="Copy Pixels", default=False, update=lambda s, c: _move_mode_set(s, "move_copy"),
-            description="Move Islands & Pixels (Alt+G) copies the painted pixels and leaves the "
-                        "originals in place, for copies or variations (e.g. Shift+D the faces, then "
-                        "Alt+G). Only the selected islands move, not the ones stacked with them. "
-                        "C while moving cycles transparent / black / copy")
+            description="Move Islands & Pixels (Alt+G) and UV Vertex Pivot Transform's rotate / "
+                        "mirror copy the painted pixels and leave the originals in place, for copies "
+                        "or variations (e.g. Shift+D the faces, then Alt+G). Only the selected "
+                        "islands move, not the ones stacked with them. C while moving (Alt+G) cycles "
+                        "transparent / black / copy")
         move_fill: BoolProperty(
             name="Fill", default=False, update=lambda s, c: _move_mode_set(s, "move_fill"),
-            description="Move Islands & Pixels (Alt+G) leaves black where the pixels were cut, "
-                        "instead of transparent. C while moving cycles transparent / black / copy")
+            description="Move Islands & Pixels (Alt+G) and UV Vertex Pivot Transform's rotate / "
+                        "mirror leave black where the pixels were cut, instead of transparent. C "
+                        "while moving (Alt+G) cycles transparent / black / copy")
         preserve_texture: BoolProperty(
             name="Preserve Texture", default=True,
             description="Move the painted pixels with their islands so the model looks the same. "
