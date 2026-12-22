@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 53),
+    "version": (0, 0, 54),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1527,6 +1527,39 @@ def ensure_active_slot(obj):
     return obj.material_slots[i].material
 
 
+# Nodes this add-on puts in materials carry this custom property, so deleting their image from
+# the Shift+Tab list can take them out too (nodes you made yourself are left alone).
+QPS_NODE_TAG = "qps_node"
+
+
+def remove_tracked_nodes(image):
+    """Remove the Image Texture nodes the add-on added for `image` from every material, with
+    the helper nodes it added after them (Normal Map, Separate Color) once nothing else feeds
+    them. Returns how many nodes were removed."""
+    removed = 0
+    for mat in bpy.data.materials:
+        tree = getattr(mat, "node_tree", None)
+        if tree is None:
+            continue
+        doomed = [n for n in tree.nodes
+                  if n.type == 'TEX_IMAGE' and n.image == image and n.get(QPS_NODE_TAG)]
+        if not doomed:
+            continue
+        helpers = []
+        for node in doomed:
+            for link in tree.links:
+                h = link.to_node
+                if link.from_node != node or not h.get(QPS_NODE_TAG) or h in helpers:
+                    continue
+                feeders = {l.from_node for l in tree.links if l.to_node == h}
+                if feeders <= set(doomed):
+                    helpers.append(h)
+        for node in doomed + helpers:
+            tree.nodes.remove(node)
+            removed += 1
+    return removed
+
+
 def ensure_image_node(mat, image):
     """The material's Image Texture node showing `image`, added (below the others) if missing."""
     if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
@@ -1538,6 +1571,7 @@ def ensure_image_node(mat, image):
             return node, False
     node = nodes.new('ShaderNodeTexImage')
     node.image = image
+    node[QPS_NODE_TAG] = True
     if tex_nodes:
         node.location = (min(n.location.x for n in tex_nodes), min(n.location.y for n in tex_nodes) - 300)
     else:
@@ -1593,6 +1627,7 @@ def _helper_after(mat, node, node_type, bl_idname, input_name):
         if link.from_node == node and link.to_node.type == node_type:
             return link.to_node
     helper = tree.nodes.new(bl_idname)
+    helper[QPS_NODE_TAG] = True
     helper.location = (node.location.x + 300, node.location.y)
     tree.links.new(node.outputs["Color"], helper.inputs[input_name])
     return helper
@@ -2099,7 +2134,8 @@ def unregister_keep_brush_on_undo():
 class SNA_OT_Delete_Image(bpy.types.Operator):
     bl_idname = "sna.delete_image"
     bl_label = "Delete Image"
-    bl_description = "Delete this image from the file (it's removed from every material and editor using it)"
+    bl_description = ("Delete this image from the file (it's removed from every material and editor using "
+                      "it). The nodes this add-on added for it are deleted too")
     bl_options = {'REGISTER', 'UNDO'}
 
     image_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
@@ -2126,11 +2162,13 @@ class SNA_OT_Delete_Image(bpy.types.Operator):
             self.report({'WARNING'}, f"Image '{self.image_name}' not found")
             return {'CANCELLED'}
         name = image.name
+        nodes = remove_tracked_nodes(image)   # the nodes the add-on added for it go too
         bpy.data.images.remove(image)
         if context.screen:
             for area in context.screen.areas:
                 area.tag_redraw()
-        self.report({'INFO'}, f"Deleted {name}")
+        self.report({'INFO'}, f"Deleted {name}" +
+                    (f" and its {nodes} node{'s' if nodes != 1 else ''}" if nodes else ""))
         return {'FINISHED'}
 
 
