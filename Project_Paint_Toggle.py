@@ -1,17 +1,19 @@
 bl_info = {
     'name': 'Project Paint Toggle',
     'author': 'Todd McIntosh, Diego Quevedo, Zafio',
-    'version': (1, 7),
+    'version': (1, 8),
     'blender': (4, 5, 0),
     'location': 'Alt+S / Alt+D in Texture Paint mode',
     'warning': '',
     'description': 'Alt+S toggles Occlude, Backface Culling and Normal falloff together; '
-                   'Alt+D toggles Bleed between 0 and its previous value. The brush cursor color shows the state',
+                   'Alt+D toggles Bleed between 0 and its previous value. The brush cursor color shows the state. '
+                   'Paint through and Bleed start off in every file',
     'wiki_url': '',
     'tracker_url': '',
     'category': 'Paint'}
 
 import bpy
+from bpy.app.handlers import persistent
 
 # Cursor colors:
 #   green  = paint through ON (Occlude, Culling and Normal all off), bleed 0
@@ -91,6 +93,39 @@ def toggle_bleed(context):
     return paint.seam_bleed
 
 
+def reset_paint_options(scene):
+    """Paint through off (Occlude, Backface Culling and Normal on) and Bleed 0. A bleed that was
+    on is kept for Alt+D to bring back."""
+    paint = scene.tool_settings.image_paint
+    paint.use_occlude = True
+    paint.use_backface_culling = True
+    paint.use_normal_falloff = True
+    if paint.seam_bleed != 0:
+        scene[SAVED_BLEED_KEY] = paint.seam_bleed
+        paint.seam_bleed = 0
+    brush = paint.brush
+    if brush is not None:
+        try:
+            alpha = brush.cursor_color_add[3] if len(brush.cursor_color_add) > 3 else None
+            brush.cursor_color_add = (*CURSOR_NORMAL, alpha) if alpha is not None else CURSOR_NORMAL
+        except Exception:
+            pass
+
+
+def reset_all_scenes():
+    for scene in bpy.data.scenes:
+        try:
+            reset_paint_options(scene)
+        except Exception as exc:
+            print("Project Paint Toggle: could not reset paint options:", exc)
+    return None   # (timer: run once)
+
+
+@persistent
+def _reset_on_load(_dummy):
+    reset_all_scenes()
+
+
 def texture_paint_in_3d_view(context):
     return (context.mode == 'PAINT_TEXTURE'
             and context.area is not None
@@ -137,6 +172,12 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
 
+    # paint through and bleed start off: every file opened, and the one open now (bpy.data
+    # can't be changed while add-ons register, so that one waits for a timer)
+    if _reset_on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_reset_on_load)
+    bpy.app.timers.register(reset_all_scenes, first_interval=0.1)
+
     # Register the hotkeys in the add-on keyconfig (not the default one), so they
     # can be removed cleanly and show up under the add-on in Preferences > Keymap.
     kc = bpy.context.window_manager.keyconfigs.addon
@@ -149,6 +190,10 @@ def register():
 
 
 def unregister():
+    if _reset_on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_reset_on_load)
+    if bpy.app.timers.is_registered(reset_all_scenes):
+        bpy.app.timers.unregister(reset_all_scenes)
     for km, kmi in addon_keymaps:
         km.keymap_items.remove(kmi)
     addon_keymaps.clear()

@@ -2,7 +2,7 @@ bl_info = {
     "name": "QuickPaintSettingsPanel",
     "description": "Popup Panel and Hotkeys for quicker access to common paint settings",
     "author": "Zafio",
-    "version": (0, 0, 52),
+    "version": (0, 0, 53),
     "blender": (4, 5, 0),
     "location": "View3D (Image Paint & Vertex Paint) and Image Editor. "
                 "Shift+Tab image list (Image Editor, 3D View Texture Paint / Object Mode), Shift+Q swap last two. "
@@ -1101,9 +1101,10 @@ def selected_texture_nodes_images(context):
 class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
     bl_idname = "sna.swap_paint_texture"
     bl_label = "Swap Image"
-    bl_description = ("Switch between the last two images picked in the Shift+Tab list (same effect as "
-                      "picking it again). Without two picks, cycle the selected Image Texture nodes "
-                      "of the active material")
+    bl_description = ("Switch between the last two images used: picked in the Shift+Tab list, by Shift+Q, "
+                      "or the one painted on now (same effect as picking it again). The first time, "
+                      "with nothing to go back to, it goes to the next selected Image Texture node of "
+                      "the active material")
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -1112,6 +1113,8 @@ class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
 
     def execute(self, context):
         cur = current_image(context)
+        if cur is not None:
+            remember_image(cur)   # changed some other way: that counts as the newest
         hist = [img for img in (bpy.data.images.get(n) for n in _pick_history) if img is not None]
         from_history = len(hist) == PICK_HISTORY_SIZE
         if from_history:
@@ -1129,8 +1132,7 @@ class SNA_OT_Swap_Paint_Texture(bpy.types.Operator):
         if status == 'ASK':
             self.report({'INFO'}, "Selected object has no material: pick the image with Shift+Tab first")
             return {'CANCELLED'}
-        if from_history:
-            remember_image(target)
+        remember_image(target)    # the next Shift+Q comes back here: only ever two images
         self.report({'INFO'}, f"{target.name}" + (": " + "; ".join(notes) if notes else ""))
         return {'FINISHED'}
 
@@ -2621,7 +2623,7 @@ class SNA_OT_Image_List_Popup(bpy.types.Operator):
                 self.draw_images(context, layout)
 
             footer = layout.row()
-            footer.label(text="" if materials else "Shift+Q: swap last two picks")
+            footer.label(text="" if materials else "Shift+Q: swap the last two images")
             prefs = addon_preferences(context)
             if prefs is not None:
                 right = footer.row()

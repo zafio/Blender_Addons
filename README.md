@@ -22,6 +22,7 @@ Adds hotkeys to improve control over animation playback. At Timeline, Graph or D
 ####PROJECT PAINT TOGGLE
 Alt+S (Texture Paint mode) toggles "Occlude, Cull and Normal" at once; Alt+D toggles Bleed between 0 and its previous value.
 Cursor: green = paint through, red = bleed on, blue = both, white = neither.
+Paint through and Bleed are turned off whenever Blender starts or a file opens (a bleed that was on is kept for Alt+D).
 https://www.youtube.com/watch?v=rL1v3YSVyCg
 
 ####EASY PIXEL INTERPOL
