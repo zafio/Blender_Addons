@@ -104,3 +104,15 @@ Edge loop and edge ring selection in Edit Mode that carries on through triangles
 - CTRL+ALT+click = Edge ring, SHIFT+CTRL+ALT+click = add to / remove from the selection
 - When the loop or ring meets no triangles, Blender's own selection runs as usual; in Face select mode too
 - Where it would stop (poles, n-gons, lone triangles), it carries on along the edge that clearly continues the direction it was going: for loops the straightest next edge (measured along the surface, so loops round low-poly tubes count as straight; where two loops share a stretch, it stays on the one that closes back on the clicked edge), for rings the edge across the face most parallel to the last one. It still stops when no edge is within the Max Bend angle (40° by default) or two are about equally good. Preferences: Follow Direction Where It Stops, Max Bend
+
+####CAVITY BAKE
+Bakes the Solid viewport's Cavity effect (World, Screen or Both) into a texture, with the viewport's own settings: tune it live, then bake (3D View > Sidebar > Cavity Bake). The viewport's cavity changes with the view; the bake computes every texel as if you were looking straight at it.
+
+- Bake Cavity = Bakes the selected objects (active UV map, modifiers and pose included) into `<object>_cavity`; baking again updates the same image
+- Output: Overlay (50% grey = no change; exact viewport look = color x texture x 2), Multiply (valleys only, on white) or Masks (ridges in red, valleys in green)
+- Line Width: thickness of the Screen lines, in texels
+- Samples: rays per texel for World (more = less noise, slower)
+- Anti-Aliasing: Off for crisp pixel art lines
+- One Image for All: several selected objects that share a texture
+- Other Objects Count: nearby visible objects also make World cavities, as in the viewport
+- Stacked / mirrored UVs: only one of the overlapping parts ends up in the texture
