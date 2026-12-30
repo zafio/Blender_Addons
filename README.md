@@ -116,3 +116,12 @@ Bakes the Solid viewport's Cavity effect (World, Screen or Both) into a texture,
 - One Image for All: several selected objects that share a texture
 - Other Objects Count: nearby visible objects also make World cavities, as in the viewport
 - Stacked / mirrored UVs: only one of the overlapping parts ends up in the texture
+
+
+####WEIGHT PAINT EDGE FLIP
+Fixes the triangulation while weight painting, without going to Edit Mode. Works on the posed mesh, also with Mirror, Subdivision and other modifiers on.
+
+- CTRL+ALT+F over a triangle = Flips its edge closest to the cursor (between two triangles). Press again without moving the mouse to flip it back
+- CTRL+ALT+F over a quad or n-gon = Triangulates that face (a quad gets the diagonal Blender was already drawing; press again to flip it)
+- Weights, UVs, shape keys and custom normals are kept. It won't flip an edge that is a UV seam or separates two materials, or where the two triangles don't make a convex quad
+- With a Mirror modifier, use it on the original half
