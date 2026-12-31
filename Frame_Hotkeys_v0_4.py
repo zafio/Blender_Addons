@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 9, 2),
+    'version': (0, 10),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame (Ctrl+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -554,6 +554,20 @@ class FrameHotkeysPreferences(bpy.types.AddonPreferences):
         sub.prop(self, "keyed_bone_color")
 
 
+class FRAMEHOTKEYS_OT_toggle_keyed_bones(bpy.types.Operator):
+    bl_idname = "view3d.toggle_keyed_bones"
+    bl_label = "Toggle Keyed Bones"
+    bl_description = "Show or hide the dots on bones with a key on the current frame"
+
+    def execute(self, context):
+        prefs = _prefs()
+        if prefs is None:
+            return {'CANCELLED'}
+        prefs.show_keyed_bones = not prefs.show_keyed_bones
+        self.report({'INFO'}, "Keyed Bones: " + ("on" if prefs.show_keyed_bones else "off"))
+        return {'FINISHED'}
+
+
 def _install_keyed_bones():
     global _keyed_handle
     if _keyed_handle is None:
@@ -586,6 +600,7 @@ def _remove_keyed_bones():
 
 classes = (
     FrameHotkeysPreferences,
+    FRAMEHOTKEYS_OT_toggle_keyed_bones,
     DOPESHEET_OT_next_action,
     DOPESHEET_OT_previous_action,
     RENDER_OT_set_fps_increase,
@@ -628,6 +643,11 @@ def register():
             for idname, key in keymap_items:
                 kmi = km.keymap_items.new(idname, key, 'PRESS')
                 addon_keymaps.append((km, kmi))
+        # Ctrl+D in the 3D Viewport (Pose and Object Mode): keyed-bone dots on / off
+        for name in ("Pose", "Object Mode"):
+            km = kc.keymaps.new(name=name, space_type='EMPTY')
+            kmi = km.keymap_items.new(FRAMEHOTKEYS_OT_toggle_keyed_bones.bl_idname, 'D', 'PRESS', ctrl=True)
+            addon_keymaps.append((km, kmi))
 
 
 def unregister():
