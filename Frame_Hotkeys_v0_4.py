@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 11),
+    'version': (0, 11, 1),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, on at start). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, turned on when an Action Editor opens). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -296,15 +296,46 @@ PREVIEW_COLOR = (0.95, 0.55, 0.1, 1.0)
 _preview_handle = None
 
 
-def preview_range_on_all_scenes():
-    for scene in bpy.data.scenes:
+# Turned on when an Action Editor is open at start / file load, or when an area becomes one
+# (checked twice a second). Once per opening, so Q can still turn it off while it stays open.
+ACTION_EDITOR_CHECK = 0.5
+_action_editor_was_open = [False]
+
+
+def _scenes_with_action_editor():
+    scenes = []
+    wm = bpy.context.window_manager
+    for window in getattr(wm, "windows", ()):
+        screen = window.screen
+        if screen is None:
+            continue
+        for area in screen.areas:
+            space = area.spaces.active if area.type == 'DOPESHEET_EDITOR' else None
+            if space is not None and getattr(space, "ui_mode", getattr(space, "mode", None)) == 'ACTION':
+                if window.scene not in scenes:
+                    scenes.append(window.scene)
+    return scenes
+
+
+def _watch_action_editor():
+    try:
+        scenes = _scenes_with_action_editor()
+    except Exception:
+        return ACTION_EDITOR_CHECK
+    if scenes and not _action_editor_was_open[0]:
+        preview_range_on(scenes)
+    _action_editor_was_open[0] = bool(scenes)
+    return ACTION_EDITOR_CHECK
+
+
+def preview_range_on(scenes):
+    for scene in scenes:
         try:
             if scene.frame_preview_end <= scene.frame_preview_start:
                 scene.frame_preview_start, scene.frame_preview_end = scene.frame_start, scene.frame_end
             scene.use_preview_range = True
         except Exception as exc:
             print("Frame Hotkeys: couldn't turn the preview range on:", exc)
-    return None   # (timer: run once)
 
 
 def draw_preview_indicator():
@@ -470,7 +501,7 @@ def _subscribe_autokey():
 @persistent
 def _resubscribe_on_load(_dummy):
     _subscribe_autokey()   # subscriptions are dropped when a file loads
-    preview_range_on_all_scenes()
+    _action_editor_was_open[0] = False   # a file opening with an Action Editor counts as opening one
 
 
 def _install_autokey_indicator():
@@ -820,7 +851,9 @@ def register():
     _install_fps_field()
     _install_autokey_indicator()
     _install_keyed_bones()
-    bpy.app.timers.register(preview_range_on_all_scenes, first_interval=0.1)   # bpy.data is locked during register
+    _action_editor_was_open[0] = False
+    if not bpy.app.timers.is_registered(_watch_action_editor):
+        bpy.app.timers.register(_watch_action_editor, first_interval=0.1, persistent=True)
 
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -839,6 +872,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_watch_action_editor):
+        bpy.app.timers.unregister(_watch_action_editor)
     _remove_fps_field()
     _remove_autokey_indicator()
     _remove_keyed_bones()
