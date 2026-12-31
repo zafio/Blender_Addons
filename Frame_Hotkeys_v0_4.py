@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 12),
+    'version': (0, 12, 2),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet (and the 3D Viewport in Pose Mode): W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, turned on when an Action Editor opens). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
+    'location':  'Timeline, Graph, Dopesheet (and the 3D Viewport in Pose Mode): W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action, back to frame 0), Q (toggle preview range, turned on when an Action Editor opens). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -29,7 +29,8 @@ class AreaPollMixin:
 
 
 def set_action(context, action):
-    '''Assigns the action to the active object and fits the preview range to its keyframes'''
+    '''Assigns the action to the active object, fits the preview range to its keyframes and puts
+    the playhead back at frame 0'''
     ob = context.object
     if ob.animation_data is None:
         ob.animation_data_create()
@@ -39,6 +40,7 @@ def set_action(context, action):
     start, end = action.frame_range
     scene.frame_preview_start = math.floor(start)
     scene.frame_preview_end = math.ceil(end)
+    scene.frame_set(0)
 
 
 def cycle_action(context, step):
@@ -220,22 +222,52 @@ class _SelectionSnapshot:
             if o.select_get() != sel:
                 o.select_set(sel)
         context.view_layer.objects.active = self.active
-        for b, sel, head, tail in self.bones:
-            b.select, b.select_head, b.select_tail = sel, head, tail
+        # active bone first: making a bone active selects it, so the selection goes on top
         for arm, bone in self.active_bones:
             arm.bones.active = bone
+        for b, sel, head, tail in self.bones:
+            b.select, b.select_head, b.select_tail = sel, head, tail
 
 
-def keys_of_row_under_mouse(context, curves):
-    """Frames of the keys in the row / curve under the mouse (empty if nothing is there)."""
+MAX_ROW_PROBES = 400   # key columns tried along the row under the cursor
+
+
+def _selected_frames(curves):
+    return sorted({kp.co[0] for fc in curves for kp in fc.keyframe_points if kp.select_control_point})
+
+
+def keys_of_row_under_mouse(context, curves, mouse):
+    """Frames of the keys in the row (Dope Sheet / Timeline) or curve (Graph Editor) at `mouse`
+    (region coordinates); empty if nothing is there.
+
+    Blender's own row select (Ctrl+Alt+click) only acts on a click that lands on a key, so the
+    click is tried at the cursor's height on each key column (nearest the cursor first) until
+    one hits a key of that row. It runs directly (EXEC): invoked from a key press, Blender's
+    select waits for the key's release with a modal handler of its own, which fired after the
+    selection was put back and crashed Blender."""
     snapshot = _SelectionSnapshot(context, curves)
+    x, y = mouse
+    frames = []
     try:
         if context.area.type == 'GRAPH_EDITOR':
-            bpy.ops.graph.clickselect('INVOKE_DEFAULT', curves=True, deselect_all=True)
+            bpy.ops.graph.clickselect('EXEC_DEFAULT', curves=True, deselect_all=True,
+                                      wait_to_deselect_others=False, mouse_x=x, mouse_y=y)
+            frames = _selected_frames(curves)
         else:
-            bpy.ops.action.clickselect('INVOKE_DEFAULT', channel=True, deselect_all=True)
-        frames = sorted({kp.co[0] for fc in curves for kp in fc.keyframe_points
-                         if kp.select_control_point})
+            view2d = context.region.view2d
+            columns = sorted({kp.co[0] for fc in curves for kp in fc.keyframe_points})
+            xs = []
+            for f in columns:
+                cx = view2d.view_to_region(f, 0.0, clip=False)[0]
+                if 0 <= cx < context.region.width:
+                    xs.append(cx)
+            xs = sorted(set(xs), key=lambda cx: abs(cx - x))[:MAX_ROW_PROBES]
+            for cx in xs:
+                bpy.ops.action.clickselect('EXEC_DEFAULT', channel=True, deselect_all=True,
+                                           wait_to_deselect_others=False, mouse_x=cx, mouse_y=y)
+                frames = _selected_frames(curves)
+                if frames:
+                    break
     except RuntimeError:
         frames = []
     finally:
@@ -263,7 +295,8 @@ class _RowKeyJump:
 
     def invoke(self, context, event):
         scene = context.scene
-        frames = keys_of_row_under_mouse(context, _all_fcurves())
+        frames = keys_of_row_under_mouse(context, _all_fcurves(),
+                                         (event.mouse_region_x, event.mouse_region_y))
         if not frames:
             # nothing readable under the cursor: the summary's keys
             try:
