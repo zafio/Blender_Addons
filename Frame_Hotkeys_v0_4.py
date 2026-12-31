@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 10, 1),
+    'version': (0, 11),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, on at start). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -155,6 +155,166 @@ class TIMELINE_OT_previous_frame(AreaPollMixin, bpy.types.Operator):
         return {'FINISHED'}
 
 
+# Previous / next keyframe of the row (Dope Sheet, Timeline) or curve (Graph Editor) under the
+# mouse. Python can't ask which row is there, so Blender's own "select the row's keys" click
+# (Ctrl+Alt+click) is run, its keys are read, and every selection it touched is put back.
+# Nothing under the mouse: Blender's keyframe jump (the summary's keys).
+KEY_TOLERANCE = 1e-3
+
+
+def _all_fcurves():
+    """Every F-curve of every action (4.4+ layered actions: all slots' channelbags)."""
+    curves = []
+    for action in bpy.data.actions:
+        layers = getattr(action, "layers", None)
+        if layers:
+            for layer in layers:
+                for strip in layer.strips:
+                    for bag in getattr(strip, "channelbags", ()):
+                        curves.extend(bag.fcurves)
+        else:
+            curves.extend(getattr(action, "fcurves", ()))
+    return curves
+
+
+class _SelectionSnapshot:
+    """Key, channel, bone and object selection, to put back after the borrowed click."""
+
+    def __init__(self, context, curves):
+        self.keys = [(kp, kp.select_control_point, kp.select_left_handle, kp.select_right_handle)
+                     for fc in curves for kp in fc.keyframe_points]
+        self.curves = [(fc, fc.select) for fc in curves]
+        groups = []
+        for fc in curves:
+            if fc.group is not None and not any(g is fc.group for g in groups):
+                groups.append(fc.group)
+        self.groups = [(g, g.select) for g in groups]
+        view_layer = context.view_layer
+        self.objects = [(o, o.select_get()) for o in view_layer.objects]
+        self.active = view_layer.objects.active
+        self.bones = []
+        self.active_bones = []
+        for o in view_layer.objects:
+            if o.type == 'ARMATURE' and o.data is not None:
+                self.active_bones.append((o.data, o.data.bones.active))
+                self.bones += [(b, b.select, b.select_head, b.select_tail) for b in o.data.bones]
+
+    def restore(self, context):
+        for kp, c, l, r in self.keys:
+            kp.select_control_point, kp.select_left_handle, kp.select_right_handle = c, l, r
+        for fc, sel in self.curves:
+            fc.select = sel
+        for g, sel in self.groups:
+            g.select = sel
+        for o, sel in self.objects:
+            if o.select_get() != sel:
+                o.select_set(sel)
+        context.view_layer.objects.active = self.active
+        for b, sel, head, tail in self.bones:
+            b.select, b.select_head, b.select_tail = sel, head, tail
+        for arm, bone in self.active_bones:
+            arm.bones.active = bone
+
+
+def keys_of_row_under_mouse(context, curves):
+    """Frames of the keys in the row / curve under the mouse (empty if nothing is there)."""
+    snapshot = _SelectionSnapshot(context, curves)
+    try:
+        if context.area.type == 'GRAPH_EDITOR':
+            bpy.ops.graph.clickselect('INVOKE_DEFAULT', curves=True, deselect_all=True)
+        else:
+            bpy.ops.action.clickselect('INVOKE_DEFAULT', channel=True, deselect_all=True)
+        frames = sorted({kp.co[0] for fc in curves for kp in fc.keyframe_points
+                         if kp.select_control_point})
+    except RuntimeError:
+        frames = []
+    finally:
+        snapshot.restore(context)
+    return frames
+
+
+def pick_key(frames, current, step):
+    """The key before (step -1) or after (+1) `current`, or None."""
+    if step > 0:
+        later = [f for f in frames if f > current + KEY_TOLERANCE]
+        return later[0] if later else None
+    earlier = [f for f in frames if f < current - KEY_TOLERANCE]
+    return earlier[-1] if earlier else None
+
+
+class _RowKeyJump:
+    bl_options = {'REGISTER', 'UNDO'}   # so the borrowed click adds no undo step of its own
+    step = 1
+
+    @classmethod
+    def poll(cls, context):
+        return (context.area is not None and context.area.type in {'DOPESHEET_EDITOR', 'GRAPH_EDITOR'}
+                and context.region is not None and context.region.type == 'WINDOW')
+
+    def invoke(self, context, event):
+        scene = context.scene
+        frames = keys_of_row_under_mouse(context, _all_fcurves())
+        if not frames:
+            # nothing readable under the cursor: the summary's keys
+            try:
+                return bpy.ops.screen.keyframe_jump(next=self.step > 0)
+            except RuntimeError:
+                return {'CANCELLED'}
+        target = pick_key(frames, scene.frame_current + scene.frame_subframe, self.step)
+        if target is None:
+            self.report({'INFO'}, "No %s keyframe on this row" % ("next" if self.step > 0 else "previous"))
+            return {'CANCELLED'}
+        scene.frame_set(int(round(target)))
+        return {'FINISHED'}
+
+    def execute(self, context):
+        try:
+            return bpy.ops.screen.keyframe_jump(next=self.step > 0)
+        except RuntimeError:
+            return {'CANCELLED'}
+
+
+class ANIM_OT_row_next_keyframe(_RowKeyJump, bpy.types.Operator):
+    """Jump to the next keyframe of the row (or curve) under the mouse; the summary's next \
+keyframe when there's nothing there"""
+    bl_idname = "anim.row_next_keyframe"
+    bl_label = "Next Keyframe (Row Under Cursor)"
+    step = 1
+
+
+class ANIM_OT_row_previous_keyframe(_RowKeyJump, bpy.types.Operator):
+    """Jump to the previous keyframe of the row (or curve) under the mouse; the summary's \
+previous keyframe when there's nothing there"""
+    bl_idname = "anim.row_previous_keyframe"
+    bl_label = "Previous Keyframe (Row Under Cursor)"
+    step = -1
+
+
+# Preview range: on when the add-on starts, and a note at the bottom of the 3D Viewport
+PREVIEW_TEXT = "Auto Preview Range On (Q)"
+PREVIEW_COLOR = (0.95, 0.55, 0.1, 1.0)
+_preview_handle = None
+
+
+def preview_range_on_all_scenes():
+    for scene in bpy.data.scenes:
+        try:
+            if scene.frame_preview_end <= scene.frame_preview_start:
+                scene.frame_preview_start, scene.frame_preview_end = scene.frame_start, scene.frame_end
+            scene.use_preview_range = True
+        except Exception as exc:
+            print("Frame Hotkeys: couldn't turn the preview range on:", exc)
+    return None   # (timer: run once)
+
+
+def draw_preview_indicator():
+    context = bpy.context
+    scene = context.scene
+    if scene is None or not scene.use_preview_range or context.region is None:
+        return
+    _draw_status_line(context, PREVIEW_TEXT, PREVIEW_COLOR, 22)
+
+
 # FPS field in the Timeline header, right after the playback buttons.
 # Blender draws the playback buttons and the frame fields in one function
 # (TIME_HT_editor_buttons.draw_header), with a spacer between them; it is wrapped so the
@@ -243,29 +403,28 @@ def _circle(cx, cy, r, segments=24):
     return pts
 
 
-def draw_autokey_indicator():
-    context = bpy.context
-    tool_settings = getattr(context.scene, "tool_settings", None) if context.scene else None
-    if tool_settings is None or not tool_settings.use_keyframe_insert_auto:
-        return
+def _draw_status_line(context, text, color, from_bottom=None):
+    """A coloured dot and white text, centred: near the top of the region, or `from_bottom`
+    pixels (times the UI scale) above its bottom edge."""
     region = context.region
-    if region is None:
-        return
     scale = context.preferences.system.ui_scale
     font = 0
     blf.size(font, 13 * scale)
-    text_w, text_h = blf.dimensions(font, AUTOKEY_TEXT)
+    text_w, text_h = blf.dimensions(font, text)
     radius = 5 * scale
     gap = 6 * scale
     total = radius * 2 + gap + text_w
     x0 = (region.width - total) / 2
-    y = region.height - 28 * scale          # below the top edge (header / tool header)
+    if from_bottom is None:
+        y = region.height - 28 * scale      # below the top edge (header / tool header)
+    else:
+        y = from_bottom * scale
 
     gpu.state.blend_set('ALPHA')
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     batch = batch_for_shader(shader, 'TRI_FAN', {"pos": _circle(x0 + radius, y, radius)})
     shader.bind()
-    shader.uniform_float("color", AUTOKEY_RED)
+    shader.uniform_float("color", color)
     batch.draw(shader)
     gpu.state.blend_set('NONE')
 
@@ -274,8 +433,18 @@ def draw_autokey_indicator():
     blf.enable(font, blf.SHADOW)
     blf.shadow(font, 3, 0.0, 0.0, 0.0, 0.8)
     blf.shadow_offset(font, 1, -1)
-    blf.draw(font, AUTOKEY_TEXT)
+    blf.draw(font, text)
     blf.disable(font, blf.SHADOW)
+
+
+def draw_autokey_indicator():
+    context = bpy.context
+    tool_settings = getattr(context.scene, "tool_settings", None) if context.scene else None
+    if tool_settings is None or not tool_settings.use_keyframe_insert_auto:
+        return
+    if context.region is None:
+        return
+    _draw_status_line(context, AUTOKEY_TEXT, AUTOKEY_RED)
 
 
 def _redraw_viewports():
@@ -293,28 +462,38 @@ def _subscribe_autokey():
     bpy.msgbus.subscribe_rna(
         key=(bpy.types.ToolSettings, "use_keyframe_insert_auto"),
         owner=_msgbus_owner, args=(), notify=_redraw_viewports)
+    bpy.msgbus.subscribe_rna(
+        key=(bpy.types.Scene, "use_preview_range"),
+        owner=_msgbus_owner, args=(), notify=_redraw_viewports)
 
 
 @persistent
 def _resubscribe_on_load(_dummy):
     _subscribe_autokey()   # subscriptions are dropped when a file loads
+    preview_range_on_all_scenes()
 
 
 def _install_autokey_indicator():
-    global _autokey_handle
+    global _autokey_handle, _preview_handle
     if _autokey_handle is None:
         _autokey_handle = bpy.types.SpaceView3D.draw_handler_add(
             draw_autokey_indicator, (), 'WINDOW', 'POST_PIXEL')
+    if _preview_handle is None:
+        _preview_handle = bpy.types.SpaceView3D.draw_handler_add(
+            draw_preview_indicator, (), 'WINDOW', 'POST_PIXEL')
     _subscribe_autokey()
     if _resubscribe_on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_resubscribe_on_load)
 
 
 def _remove_autokey_indicator():
-    global _autokey_handle
+    global _autokey_handle, _preview_handle
     if _autokey_handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_autokey_handle, 'WINDOW')
         _autokey_handle = None
+    if _preview_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_preview_handle, 'WINDOW')
+        _preview_handle = None
     bpy.msgbus.clear_by_owner(_msgbus_owner)
     if _resubscribe_on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_resubscribe_on_load)
@@ -608,6 +787,8 @@ classes = (
     TIMELINE_OT_toggle_preview_range,
     TIMELINE_OT_next_frame,
     TIMELINE_OT_previous_frame,
+    ANIM_OT_row_next_keyframe,
+    ANIM_OT_row_previous_keyframe,
 )
 
 # The Timeline is a mode of the Dopesheet editor since 2.80, so it shares the "Dopesheet" keymap
@@ -616,14 +797,18 @@ keymap_spaces = (
     ("Graph Editor", 'GRAPH_EDITOR'),
 )
 
+# (operator, key, ctrl, alt). Ctrl+Alt+W and Alt+W are Blender's New Main Window and toolbar
+# pie (Window keymap): in these editors the add-on's keys come first.
 keymap_items = (
-    ('dopesheet.next_action', 'F'),
-    ('dopesheet.previous_action', 'D'),
-    ('render.set_fps_increase', 'THREE'),
-    ('render.set_fps_decrease', 'TWO'),
-    ('timeline.toggle_preview_range', 'Q'),
-    ('timeline.next_frame', 'E'),
-    ('timeline.previous_frame', 'W'),
+    ('dopesheet.next_action', 'E', True, True),
+    ('dopesheet.previous_action', 'W', True, True),
+    ('anim.row_next_keyframe', 'E', False, True),
+    ('anim.row_previous_keyframe', 'W', False, True),
+    ('render.set_fps_increase', 'THREE', False, False),
+    ('render.set_fps_decrease', 'TWO', False, False),
+    ('timeline.toggle_preview_range', 'Q', False, False),
+    ('timeline.next_frame', 'E', False, False),
+    ('timeline.previous_frame', 'W', False, False),
 )
 
 addon_keymaps = []
@@ -635,13 +820,14 @@ def register():
     _install_fps_field()
     _install_autokey_indicator()
     _install_keyed_bones()
+    bpy.app.timers.register(preview_range_on_all_scenes, first_interval=0.1)   # bpy.data is locked during register
 
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
         for name, space_type in keymap_spaces:
             km = kc.keymaps.new(name=name, space_type=space_type)
-            for idname, key in keymap_items:
-                kmi = km.keymap_items.new(idname, key, 'PRESS')
+            for idname, key, ctrl, alt in keymap_items:
+                kmi = km.keymap_items.new(idname, key, 'PRESS', ctrl=ctrl, alt=alt)
                 addon_keymaps.append((km, kmi))
         # Ctrl+Alt+D in the 3D Viewport (Pose and Object Mode): keyed-bone dots on / off
         # (takes the place of Blender's Debug Menu there; it still works everywhere else)

@@ -8,15 +8,17 @@ Adds a modal operator to rename objects, and automatically renames object suffix
 ####FRAME HOTKEYS
 Adds hotkeys to improve control over animation playback. At Timeline, Graph or Dopesheet Editors:
 
-- Q = Toggles preview range
+- Q = Toggles preview range (on whenever Blender starts or a file opens)
 - W = Previous frame (loops within start & end frames)
 - E = Next frame (loops within start & end frames)
-- D = Previous Action (loops within action list, auto-sets preview range for each one)
-- F = Next Action (loops within action list, auto-sets preview range for each one)
+- ALT+W / ALT+E = Previous / next keyframe of the row (Dope Sheet, Timeline) or curve (Graph Editor) under the cursor; over nothing, the summary's previous / next keyframe
+- CTRL+ALT+W = Previous Action (loops within action list, auto-sets preview range for each one)
+- CTRL+ALT+E = Next Action (loops within action list, auto-sets preview range for each one)
 - 2 = Decreases Framerate by 5
 - 3 = Increases Framerate by 5
 - Timeline header: FPS field right after the playback buttons (shows the real rate, e.g. 29.97, when the base isn't 1)
 - 3D Viewport: red dot and "Auto Key On" at the top centre while auto keying is on
+- 3D Viewport: orange dot and "Auto Preview Range On (Q)" at the bottom centre while the preview range is on
 - 3D Viewport: an orange-red dot marks each bone with a key on the current frame (at the centre of its custom shape when it has one, else halfway along the bone; on/off with Ctrl+Alt+D in Pose / Object Mode, in Viewport Overlays > Bones, or the add-on preferences; colour there too)
 
 ####PROJECT PAINT TOGGLE
