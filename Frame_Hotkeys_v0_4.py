@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 10),
+    'version': (0, 10, 1),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame (Ctrl+D toggles)',
+    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), 2/3 (framerate), D/F (prev/next action), Q (toggle preview range). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -643,10 +643,12 @@ def register():
             for idname, key in keymap_items:
                 kmi = km.keymap_items.new(idname, key, 'PRESS')
                 addon_keymaps.append((km, kmi))
-        # Ctrl+D in the 3D Viewport (Pose and Object Mode): keyed-bone dots on / off
+        # Ctrl+Alt+D in the 3D Viewport (Pose and Object Mode): keyed-bone dots on / off
+        # (takes the place of Blender's Debug Menu there; it still works everywhere else)
         for name in ("Pose", "Object Mode"):
             km = kc.keymaps.new(name=name, space_type='EMPTY')
-            kmi = km.keymap_items.new(FRAMEHOTKEYS_OT_toggle_keyed_bones.bl_idname, 'D', 'PRESS', ctrl=True)
+            kmi = km.keymap_items.new(FRAMEHOTKEYS_OT_toggle_keyed_bones.bl_idname, 'D', 'PRESS',
+                                      ctrl=True, alt=True)
             addon_keymaps.append((km, kmi))
 
 
