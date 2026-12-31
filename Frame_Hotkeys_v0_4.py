@@ -1,9 +1,9 @@
 bl_info = {
     'name': 'Frame hotkeys',
     'author': 'Julio Iglesias, Adrian Novoa',
-    'version': (0, 11, 1),
+    'version': (0, 12),
     'blender': (4, 5, 0),
-    'location':  'Timeline, Graph, Dopesheet: W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, turned on when an Action Editor opens). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
+    'location':  'Timeline, Graph, Dopesheet (and the 3D Viewport in Pose Mode): W/E (prev/next frame), Alt+W/E (prev/next keyframe of the row under the cursor), 2/3 (framerate), Ctrl+Alt+W/E (prev/next action), Q (toggle preview range, turned on when an Action Editor opens). FPS field after the Timeline playback buttons. 3D Viewport: red dot + "Auto Key On" while auto keying, "Auto Preview Range On (Q)" at the bottom; an orange-red dot on bones with a key on the current frame (Ctrl+Alt+D toggles)',
     'warning': '',
     'description': 'Adds hotkeys to Increase/Decrease Framerate, Previous/Next Frame, Action and toggle Preview Range',
     'doc_url': '',
@@ -113,8 +113,18 @@ class TIMELINE_OT_toggle_preview_range(AreaPollMixin, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class FramePollMixin:
+    """Animation editors, and the 3D Viewport in Pose Mode (W / E there too)."""
+
+    @classmethod
+    def poll(cls, context):
+        if context.area is None:
+            return False
+        return context.area.type != 'VIEW_3D' or context.mode == 'POSE'
+
+
 # Jumps to next frame, or first frame when current frame equals to end frame
-class TIMELINE_OT_next_frame(AreaPollMixin, bpy.types.Operator):
+class TIMELINE_OT_next_frame(FramePollMixin, bpy.types.Operator):
     '''Next Frame'''
     bl_idname = "timeline.next_frame"
     bl_label = "Next Frame"
@@ -135,7 +145,7 @@ class TIMELINE_OT_next_frame(AreaPollMixin, bpy.types.Operator):
 
 
 # Jumps to previous frame, or last frame when current frame equals to start frame
-class TIMELINE_OT_previous_frame(AreaPollMixin, bpy.types.Operator):
+class TIMELINE_OT_previous_frame(FramePollMixin, bpy.types.Operator):
     '''Previous Frame'''
     bl_idname = "timeline.previous_frame"
     bl_label = "Previous Frame"
@@ -862,6 +872,12 @@ def register():
             for idname, key, ctrl, alt in keymap_items:
                 kmi = km.keymap_items.new(idname, key, 'PRESS', ctrl=ctrl, alt=alt)
                 addon_keymaps.append((km, kmi))
+        # W / E in the 3D Viewport in Pose Mode: previous / next frame (W there is Blender's
+        # "cycle selection tools"; the owner doesn't use it)
+        km = kc.keymaps.new(name="Pose", space_type='EMPTY')
+        for idname, key in (('timeline.previous_frame', 'W'), ('timeline.next_frame', 'E')):
+            kmi = km.keymap_items.new(idname, key, 'PRESS')
+            addon_keymaps.append((km, kmi))
         # Ctrl+Alt+D in the 3D Viewport (Pose and Object Mode): keyed-bone dots on / off
         # (takes the place of Blender's Debug Menu there; it still works everywhere else)
         for name in ("Pose", "Object Mode"):

@@ -9,8 +9,8 @@ Adds a modal operator to rename objects, and automatically renames object suffix
 Adds hotkeys to improve control over animation playback. At Timeline, Graph or Dopesheet Editors:
 
 - Q = Toggles preview range (turned on when an Action Editor is open at start or when a file opens, and whenever an area is switched to the Action Editor)
-- W = Previous frame (loops within start & end frames)
-- E = Next frame (loops within start & end frames)
+- W = Previous frame (loops within start & end frames; also in the 3D Viewport in Pose Mode, instead of cycling the selection tools)
+- E = Next frame (loops within start & end frames; also in the 3D Viewport in Pose Mode)
 - ALT+W / ALT+E = Previous / next keyframe of the row (Dope Sheet, Timeline) or curve (Graph Editor) under the cursor; over nothing, the summary's previous / next keyframe
 - CTRL+ALT+W = Previous Action (loops within action list, auto-sets preview range for each one)
 - CTRL+ALT+E = Next Action (loops within action list, auto-sets preview range for each one)
